@@ -1,6 +1,6 @@
 #!/bin/bash
 # Kernel for an AMD AOSP 17 target: Google's Android common kernel android17-6.18 (vendor/amd/kernel_common, local
-# manifest), the base NXP/Variscite also build their i.MX Android kernels on. Not a GKI build: ZynqMP has no GKI
+# manifest), the base NXP also builds their i.MX Android kernels on. Not a GKI build: ZynqMP has no GKI
 # vendor modules, so config = gki_defconfig + AOSP android-base.config (kernel/configs/c/android-6.18) +
 # kernel/zynqmp_android.config (ARCH_ZYNQMP and the board drivers built in, from mainline), one Image, no modules.
 # Toolchain = the kernel's own pins (bazel/constants.scl): clang CLANG_VERSION from AOSP's prebuilts/clang, Rust

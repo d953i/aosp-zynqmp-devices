@@ -28,7 +28,7 @@ puts this repository at `device/amd` of the AOSP tree, next to:
 
 ## Layout
 
-Variscite MX6x-android style: products and board files at the top, everything else next to them.
+Products and board files at the top, everything else next to them.
 
 | Path | What |
 |---|---|

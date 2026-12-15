@@ -13,7 +13,7 @@
 # out/, products of one device share out/target/product/<device> and lunching another product wipes the images).
 # Our steps put their output for the target in there too (kernel/, bootfw/, deploy/, a17_*.log). About 110 GB per
 # out dir.
-# No ccache (as NXP/Variscite): AOSP 17 runs build commands with the source tree read-only, so
+# No ccache (as NXP): AOSP 17 runs build commands with the source tree read-only, so
 # AOSP 16's shared $AOSP/.ccache failed every compile ("ccache: error: Read-only file system") and
 # BUILD_BROKEN_SRC_DIR_RW_ALLOWLIST := .ccache stopped the sandbox ("Couldn't mount '.ccache'").
 
