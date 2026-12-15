@@ -36,13 +36,15 @@ video encode and decode in the VCU, display composition in the PL, the Cortex-R5
 One Android product (`zcu104`) for every configuration; the configuration picks the PL (FPGA) design that BOOT.BIN
 loads and the device tree that matches it (`ZCU104_PL` in `scripts/zcu104_pl.conf`, see [Build](#4-build)).
 
-| Configuration | `ZCU104_PL=` | Status | What you get |
-|---|---|---|---|
-| **zcu104_vcu** | `zcu104_vcu` (default) | supported | Everything below: VCU H.264 encoder and H.264/HEVC decoder in MediaCodec, 8-plane PL display compositor, PL RGBA->NV12 converter. Prebuilt design included (`bootfw/xsa/zcu104_vcu.xsa`, bitstream also in `bitstreams/`), no PL pins and no PL DDR: any stock ZCU104. |
-| **zcu104** (CPU only) | empty | supported | The processing system only, no bitstream: Android on the A53s, Mali-400 composition, DisplayPort with audio and brightness, R5F, EEPROM, Ethernet, USB, SATA. No hardware video codecs (software codecs only), no PL compositor. For bring-up, or as the base for your own PL design. |
-| **zcu104_trd** | | coming soon | AMD's ZCU104 VCU HDMI targeted reference design: HDMI 2.0 input (capture as a camera) and HDMI 2.0 output (a second display) next to DisplayPort, with the VCU. Needs the TRD's design files from AMD (login). |
+| Configuration | `ZCU104_PL=` | Status | Video playback, frames/s | What you get |
+|---|---|---|---|---|
+| **zcu104** (CPU only) | empty | supported | H.264 720p30: 24<br>HEVC 1080p30: 12<br>(software decoders, below real time) | The processing system only, no bitstream: Android on the A53s, Mali-400 composition, DisplayPort with audio and brightness, R5F, EEPROM, Ethernet, USB, SATA. No hardware video codecs (software codecs only), no PL compositor. For bring-up, or as the base for your own PL design. |
+| **zcu104_vcu** | `zcu104_vcu` (default) | supported | H.264 720p30: 30<br>HEVC 1080p30: 30<br>H.264 1080p60: 40<br>(VCU, full rate up to 1080p30) | Everything in this README: VCU H.264 encoder and H.264/HEVC decoder in MediaCodec, 8-plane PL display compositor, PL RGBA->NV12 converter. Prebuilt design included (`bootfw/xsa/zcu104_vcu.xsa`, bitstream also in `bitstreams/`), no PL pins and no PL DDR: any stock ZCU104. |
+| **zcu104_trd** | | coming soon | | AMD's ZCU104 VCU HDMI targeted reference design: HDMI 2.0 input (capture as a camera) and HDMI 2.0 output (a second display) next to DisplayPort, with the VCU. Needs the TRD's design files from AMD (login). |
 
 Every configuration has the same Android, kernel, boot flow, R5F and EEPROM support; only the PL hardware differs.
+Frames/s: the demo clips shown by Next Player on the 1280x720 screen (VCU), and how fast the software decoders
+decode them (CPU only); details in [PL design `zcu104_vcu`](#pl-design-zcu104_vcu).
 
 ### Platform
 
@@ -191,7 +193,7 @@ Options (environment variables, e.g. `JOBS=8 ./a17_6_build.sh zcu104`):
 - `CHROME_APK=<path>` for `a17_3`: Google Chrome preinstalled in the image, from an arm64 standalone APK you
   downloaded yourself (`common/shared/apps/google_chrome/README.md` says which one and how to check it).
 - Configuration ([Supported configurations](#supported-configurations)): `ZCU104_PL` in `zcu104_pl.conf` in this
-  folder (`zcu104_vcu`, the default, or empty for CPU only), or as a variable (`ZCU104_PL= ./a17_4_kernel.sh zcu104`,
+  folder (empty for CPU only, or `zcu104_vcu`, the default), or as a variable (`ZCU104_PL= ./a17_4_kernel.sh zcu104`,
   the same for `a17_5`). After changing it run `a17_4` to `a17_7` again and flash **all** images: BOOT.BIN (bitstream) and the device tree must match, the PL
   nodes hang the bus without the bitstream.
 
