@@ -1,0 +1,12 @@
+<!-- AMD ZynqMP boards: HALs come with their own VINTF fragments (APEXes, minigbm, drm_hwcomposer), except the
+     AIDL external (USB/UVC) camera provider, which ships none (declared here as in NXP's imx8mp manifest.xml) -->
+<manifest version="1.0" type="device" target-level="202604">
+    <hal format="aidl">
+        <name>android.hardware.camera.provider</name>
+        <version>1</version>
+        <interface>
+            <name>ICameraProvider</name>
+            <instance>external/0</instance>
+        </interface>
+    </hal>
+</manifest>

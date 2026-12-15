@@ -1,0 +1,21 @@
+# GloDroid minigbm (gbm_mesa backend): the allocator creates memfd "reserved regions" (buffer metadata) and passes
+# them with each buffer; every client maps them through the mapper (2026-12-10 boot log: surfaceflinger, bootanim,
+# system_server, platform/priv/system apps, composer). memfd_class is off in AOSP 17 QPR2's policy, so these are
+# plain files labeled hal_graphics_allocator_default_tmpfs.
+allow {
+  appdomain
+  -isolated_app_all
+  bootanim
+  surfaceflinger
+  system_server
+  mediaserver
+  mediaswcodec
+  mediacodec
+  cameraserver
+  hal_camera_default
+  hal_graphics_composer_server
+} hal_graphics_allocator_default_tmpfs:file { getattr map read write ioctl };
+
+# Apps run with MLS categories (s0:cN,cM) and write into these s0 memfds (second 2026-12-10 boot: platform_app,
+# priv_app write denied by the MLS constraint, not by a missing allow)
+typeattribute hal_graphics_allocator_default_tmpfs mlstrustedobject;

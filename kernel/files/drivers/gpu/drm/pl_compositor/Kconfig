@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config DRM_PL_COMPOSITOR
+	tristate "ZynqMP PL display compositor (DisplayPort live input)"
+	depends on DRM && OF && COMMON_CLK
+	depends on DRM_ZYNQMP_DPSUB
+	select DRM_CLIENT_SELECTION
+	select DRM_BRIDGE_CONNECTOR
+	select DRM_GEM_DMA_HELPER
+	select DRM_KMS_HELPER
+	help
+	  DRM/KMS driver for the PL display compositor IP (hdl/pl_compositor, any ZynqMP board: ZCU104, KV260,
+	  ...): layers blended in the PL into the ZynqMP DPSUB live video input, which becomes its DisplayPort
+	  bridge. Gives Android's drm_hwcomposer hardware planes.

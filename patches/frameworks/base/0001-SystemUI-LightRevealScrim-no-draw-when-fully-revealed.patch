@@ -1,0 +1,25 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] SystemUI: LightRevealScrim: no draw when fully revealed
+
+LightRevealScrim.onDraw() returned early only for revealAmount == 0. Fully revealed (revealAmount == 1, the unlocked
+state) it still drew a full-screen rect with a radial gradient shader and a multiply color filter on every frame of
+the notification shade window, although the result is transparent. On the ZCU104's Mali-400 MP2 every shade frame
+cost ~104 ms of GPU time at 1280x720 (2026-12-12). Return early when fully revealed and no start color is drawn.
+
+---
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/LightRevealScrim.kt	2026-12-12 12:42:09.942925003 -0500
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/LightRevealScrim.kt	2026-12-12 12:42:09.942964387 -0500
+@@ -483,6 +483,13 @@
+     }
+ 
+     override fun onDraw(canvas: Canvas) {
++        // Fully revealed (the normal unlocked state): the gradient leaves the whole scrim transparent,
++        // but the full-screen gradient + color filter draw below still ran on every frame of the
++        // notification shade window. On a weak GPU (Mali-400 on the AMD ZCU104) that pass dominated
++        // every shade frame; skip it when nothing would show.
++        if (revealAmount >= 1f && startColorAlpha <= 0f) {
++            return
++        }
+         if (revealGradientWidth <= 0 || revealGradientHeight <= 0 || revealAmount == 0f) {
+             if (revealAmount < 1f) {
+                 canvas.drawColor(revealGradientEndColor)

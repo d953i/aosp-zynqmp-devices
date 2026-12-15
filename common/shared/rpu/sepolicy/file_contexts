@@ -1,0 +1,4 @@
+# RPU HAL (shared/rpu)
+/vendor/bin/hw/vendor\.amd\.hardware\.rpu-service	u:object_r:hal_rpu_default_exec:s0
+/dev/rpmsg[0-9]+					u:object_r:rpmsg_device:s0
+/dev/rpmsg_ctrl[0-9]+					u:object_r:rpmsg_device:s0

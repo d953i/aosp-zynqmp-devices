@@ -1,0 +1,6 @@
+gpu_access(bootanim)
+
+# Boot sound (patches/frameworks/base/0004, OpenSL ES player): audioserver calls back into the player's track;
+# the player's lookups of the Java AudioService and media.metrics are optional (not up yet at boot)
+allow audioserver bootanim:binder call;
+dontaudit bootanim { audio_service mediametrics_service }:service_manager find;

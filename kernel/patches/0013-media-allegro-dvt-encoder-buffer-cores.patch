@@ -1,0 +1,66 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] media: allegro-dvt: encoder buffer: auto core count, module parameter
+
+AMD's ZCU104 VCU HDMI ROI TRD (2020.2) VCU has an encoder buffer (1285 KB URAM) and "number of encoder cores" 0
+(automatic) in its logicore settings. The driver passed that 0 to the MCU in the INIT message and the MCU then
+refused every channel: "mcu failed to create channel: resource unavailable (8e)". Send -1 (automatic, the value
+used without encoder buffer) for 0. Module parameter encoder_buffer (0644, read at probe) to run without the
+encoder buffer; the probe now logs the encoder buffer settings.
+
+---
+--- a/drivers/media/platform/allegro-dvt/allegro-core.c	2026-12-12 10:40:02.400071697 -0500
++++ b/drivers/media/platform/allegro-dvt/allegro-core.c	2026-12-12 10:40:02.400282013 -0500
+@@ -114,6 +114,15 @@
+ module_param(debug, int, 0644);
+ MODULE_PARM_DESC(debug, "Debug level (0-2)");
+ 
++/*
++ * The encoder buffer (L2 cache in the VCU's URAM/BRAM, PG252) is used when the logicore settings report one. Off
++ * (encoder_buffer=0, read at probe / MCU init: unbind + bind the device after changing it) the MCU is initialized
++ * without it, as on a VCU configured without encoder buffer.
++ */
++static bool encoder_buffer = true;
++module_param(encoder_buffer, bool, 0644);
++MODULE_PARM_DESC(encoder_buffer, "Use the VCU encoder buffer if the logicore has one (default 1)");
++
+ struct allegro_buffer {
+ 	void *vaddr;
+ 	dma_addr_t paddr;
+@@ -985,6 +994,9 @@
+ 	if (!settings)
+ 		return -EINVAL;
+ 
++	if (!encoder_buffer)
++		return -ENODEV;
++
+ 	err = regmap_read(settings, VCU_ENC_COLOR_DEPTH, &supports_10_bit);
+ 	if (err < 0)
+ 		return err;
+@@ -1006,9 +1018,9 @@
+ 	buffer->num_cores = num_cores;
+ 	buffer->clk_rate = clk_rate;
+ 
+-	v4l2_dbg(1, debug, &dev->v4l2_dev,
+-		 "using %d bits encoder buffer with %d-bit color depth\n",
+-		 buffer->size, color_depth);
++	v4l2_info(&dev->v4l2_dev,
++		  "encoder buffer: %d bits, %d-bit color depth, %u cores (0 = auto), core clock %lu Hz\n",
++		  buffer->size, color_depth, num_cores, clk_rate);
+ 
+ 	return 0;
+ }
+@@ -1029,7 +1041,13 @@
+ 	if (dev->has_encoder_buffer && dev->encoder_buffer.size) {
+ 		msg.encoder_buffer_size = dev->encoder_buffer.size;
+ 		msg.encoder_buffer_color_depth = dev->encoder_buffer.color_depth;
+-		msg.num_cores = dev->encoder_buffer.num_cores;
++		/*
++		 * VCU_NUM_CORE is the logicore's "number of encoder cores" setting; 0 = automatic (the AMD
++		 * ZCU104 VCU HDMI ROI TRD 2020.2). Sent as 0 the MCU refused every channel ("mcu failed to
++		 * create channel: resource unavailable (8e)", 2026-12-12); -1 is its "automatic", as sent
++		 * without encoder buffer.
++		 */
++		msg.num_cores = dev->encoder_buffer.num_cores ?: -1;
+ 		msg.clk_rate = dev->encoder_buffer.clk_rate;
+ 	} else {
+ 		msg.encoder_buffer_size = -1;

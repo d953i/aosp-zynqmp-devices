@@ -1,0 +1,42 @@
+// Codec2 AIDL service with the V4L2 components of external/v4l2_codec2 (ZynqMP VCU H.264 encoder, allegro-dvt).
+// See service.cpp. Enabled by device.mk in this directory (zcu104 with a VCU PL design: ZCU104_PL=zcu104_vcu).
+
+soong_namespace {
+    imports: ["external/v4l2_codec2"],
+}
+
+cc_binary {
+    name: "android.hardware.media.c2-service-v4l2",
+    vendor: true,
+    relative_install_path: "hw",
+
+    defaults: [
+        "libcodec2-aidl-defaults",
+    ],
+
+    srcs: ["service.cpp"],
+
+    shared_libs: [
+        "libavservices_minijail",
+        "libbase",
+        "libbinder_ndk",
+        "liblog",
+        "libv4l2_codec2_v4l2",
+        "libv4l2_codec2_components",
+    ],
+
+    init_rc: ["android.hardware.media.c2-service-v4l2.rc"],
+    vintf_fragments: ["manifest_media_c2_v4l2.xml"],
+    required: [
+        "android.hardware.media.c2-default-seccomp_policy",
+        "android.hardware.media.c2-v4l2-extended-seccomp_policy",
+    ],
+}
+
+prebuilt_etc {
+    name: "android.hardware.media.c2-v4l2-extended-seccomp_policy",
+    vendor: true,
+    sub_dir: "seccomp_policy",
+    src: "android.hardware.media.c2-v4l2-extended-arm64.policy",
+    filename: "android.hardware.media.c2-v4l2-extended-seccomp_policy",
+}

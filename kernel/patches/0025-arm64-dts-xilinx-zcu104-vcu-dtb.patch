@@ -1,0 +1,15 @@
+Subject: arm64: dts: xilinx: build zynqmp-zcu104-revC-vcu.dtb
+
+ZCU104 with the zcu104_vcu PL design: VCU, rgba2nv12 and the 8-plane PL display compositor, no PL pins
+(kernel/files/.../zynqmp-zcu104-revC-vcu.dts, ZCU104_PL=zcu104_vcu).
+
+--- a/arch/arm64/boot/dts/xilinx/Makefile
++++ b/arch/arm64/boot/dts/xilinx/Makefile
+@@ -14,6 +14,7 @@
+ dtb-$(CONFIG_ARCH_ZYNQMP) += zynqmp-zcu102-rev1.1.dtb
+ dtb-$(CONFIG_ARCH_ZYNQMP) += zynqmp-zcu104-revA.dtb
+ dtb-$(CONFIG_ARCH_ZYNQMP) += zynqmp-zcu104-revC.dtb
++dtb-$(CONFIG_ARCH_ZYNQMP) += zynqmp-zcu104-revC-vcu.dtb
+ dtb-$(CONFIG_ARCH_ZYNQMP) += zynqmp-zcu106-revA.dtb
+ dtb-$(CONFIG_ARCH_ZYNQMP) += zynqmp-zcu111-revA.dtb
+ dtb-$(CONFIG_ARCH_ZYNQMP) += zynqmp-zcu1275-revA.dtb

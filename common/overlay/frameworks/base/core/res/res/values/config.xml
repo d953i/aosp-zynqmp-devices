@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- AMD ZynqMP boards: dragonboard overlay without Wi-Fi/Bluetooth (Ethernet only, no radios) -->
+<resources>
+    <!-- This device is not "voice capable"; it's data-only. -->
+    <bool name="config_voice_capable">false</bool>
+    <!-- This device does not allow sms service. -->
+    <bool name="config_sms_capable">false</bool>
+    <!-- Separate software navigation bar required on this device. -->
+    <bool name="config_showNavigationBar">true</bool>
+
+    <string-array translatable="false" name="networkAttributes">
+        <item>"ethernet,9,9,2,-1,true"</item>
+    </string-array>
+    <string-array translatable="false" name="radioAttributes">
+        <item>"9,1"</item>
+    </string-array>
+    <string-array translatable="false" name="config_ethernet_interfaces">
+        <item>eth0</item>
+    </string-array>
+
+    <!-- 60 Hz (user 2026-12-10): monitors often prefer 75 Hz (the LG FHD on the ZCU104 did), which the Mali-400
+         cannot render anyway (apps ran at half rate, 37.5 fps); cap the refresh rate at 60 Hz -->
+    <integer name="config_defaultPeakRefreshRate">60</integer>
+    <integer name="config_defaultRefreshRate">60</integer>
+
+    <!-- No wallpaper zoom (2026-12-14): with the default 1.10 the wallpaper is drawn 10% zoomed in and only zooms
+         back to 1.0 while the shade or overview is open. A scaled layer can't go on a PL compositor plane (no
+         scaler), so the wallpaper and the launcher above it were composed on the GPU every frame. 1.0 also saves
+         the GPU scaling pass on CPU-only builds. Launcher3 reads this same value. -->
+    <item name="config_wallpaperMaxScale" format="float" type="dimen">1.0</item>
+</resources>

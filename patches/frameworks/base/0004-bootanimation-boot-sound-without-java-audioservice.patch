@@ -1,0 +1,161 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] bootanimation: boot sound, also for the stock animation
+
+The stock Android boot animation (no bootanimation.zip) had no sound at all, and zip audio never played at a cold
+boot: audioplay created its OpenSL ES player only if the Java AudioService ("audio", system_server) was already
+registered when the boot animation started, and it never is (AMD ZynqMP ZCU104: boot animation at ~8 s,
+system_server ~10 s later; "Audio service is not ready yet").
+- android(): /product/media/bootsound.wav (WAV, as a zip part's audio.wav) is played once through the animation
+  callbacks, as a zip's first part would be.
+- audioplay: the init thread waits up to 40 s for media.audio_policy and then retries the player every 0.5 s
+  until AudioFlinger accepts its track (AOSP 17 audioserver registers only after its own wait for system_server,
+  and AudioFlinger refuses tracks until AudioService has populated its permission controller: ~27 s on the
+  ZCU104, the boot animation runs until ~41 s); a clip requested before the player is up plays as soon as it is,
+  without blocking the animation.
+
+---
+--- a/cmds/bootanimation/audioplay.cpp
++++ b/cmds/bootanimation/audioplay.cpp
+@@ -24,6 +24,10 @@
+ 
+ #include "audioplay.h"
+ 
++#include <unistd.h>
++
++#include <mutex>
++
+ #include <string.h>
+ 
+ #include <utils/Log.h>
+@@ -319,19 +323,66 @@
+           mExampleAudioData(exampleAudioData),
+           mExampleAudioLength(exampleAudioLength) {}
+ 
++    // Plays |buf| now if the engine is up, else as soon as it is (never blocks the animation)
++    void requestPlay(const uint8_t* buf, int size) {
++        std::lock_guard<std::mutex> lock(mLock);
++        if (mReady) {
++            audioplay::playClip(buf, size);
++        } else {
++            mPendingBuf = buf;
++            mPendingSize = size;
++        }
++    }
++
+ private:
+     virtual bool threadLoop() {
+-        if (defaultServiceManager()->checkService(String16("audio")) == nullptr) {
+-            ALOGW("Audio service is not ready yet, ignore creating playback engine");
+-            return false;
++        // At a cold boot the boot animation starts long before system_server: the Java AudioService ("audio")
++        // is never registered yet (and bootanim may not look it up), so the stock check skipped every boot sound.
++        // Wait for audioserver instead, then retry the player until AudioFlinger accepts its track: AOSP 17
++        // audioserver registers only after its own wait for system_server, and AudioFlinger refuses tracks until
++        // system_server's AudioService has populated its permission controller ("NPC ... never populated").
++        // ZCU104: audioserver at ~24 s, tracks a few seconds later, the boot animation runs until ~41 s.
++        constexpr int kWaitMs = 40000;
++        constexpr int kStepMs = 100;
++        constexpr int kRetryMs = 500;
++        int waited = 0;
++        while (defaultServiceManager()->checkService(String16("media.audio_policy")) == nullptr) {
++            if (waited >= kWaitMs) {
++                ALOGW("audio services not up after %d ms, no boot sound", kWaitMs);
++                return false;
++            }
++            usleep(kStepMs * 1000);
++            waited += kStepMs;
++        }
++        ALOGD("audio services up after %d ms, creating playback engine", waited);
++        int attempts = 1;
++        while (!audioplay::create(mExampleAudioData, mExampleAudioLength)) {
++            audioplay::destroy();
++            if (waited >= kWaitMs) {
++                ALOGW("no audio player after %d ms (%d attempts), no boot sound", waited, attempts);
++                return false;
++            }
++            usleep(kRetryMs * 1000);
++            waited += kRetryMs;
++            attempts++;
++        }
++        ALOGD("audio player ready after %d ms (%d attempts)", waited, attempts);
++        std::lock_guard<std::mutex> lock(mLock);
++        mReady = true;
++        if (mPendingBuf != nullptr) {
++            audioplay::playClip(mPendingBuf, mPendingSize);
++            mPendingBuf = nullptr;
+         }
+-        audioplay::create(mExampleAudioData, mExampleAudioLength);
+         // Exit immediately
+         return false;
+     }
+ 
+     uint8_t* mExampleAudioData;
+     int mExampleAudioLength;
++    std::mutex mLock;
++    bool mReady = false;
++    const uint8_t* mPendingBuf = nullptr;
++    int mPendingSize = 0;
+ };
+ 
+ // Typedef to aid readability.
+@@ -372,11 +423,12 @@
+         if (playNumber == 0 && part.audioData && playSoundsAllowed()) {
+             ALOGD("playing clip for part%d, size=%d",
+                   partNumber, part.audioLength);
+-            // Block until the audio engine is finished initializing.
++            // The audio engine may still wait for audioserver: it plays the clip once it is up
+             if (initAudioThread != nullptr) {
+-                initAudioThread->join();
++                initAudioThread->requestPlay(part.audioData, part.audioLength);
++            } else {
++                audioplay::playClip(part.audioData, part.audioLength);
+             }
+-            audioplay::playClip(part.audioData, part.audioLength);
+         }
+     };
+ 
+--- a/cmds/bootanimation/BootAnimation.cpp
++++ b/cmds/bootanimation/BootAnimation.cpp
+@@ -45,6 +45,7 @@
+ #include <utils/Log.h>
+ #include <utils/SystemClock.h>
+ 
++#include <android-base/file.h>
+ #include <android-base/properties.h>
+ 
+ #include <ui/DisplayMode.h>
+@@ -78,6 +79,8 @@
+ static const char PRODUCT_BOOTANIMATION_DARK_FILE[] = "bootanimation-dark.zip";
+ static const char PRODUCT_BOOTANIMATION_FILE[] = "bootanimation.zip";
+ static const char SYSTEM_BOOTANIMATION_FILE[] = "/system/media/bootanimation.zip";
++// Sound of the stock (no bootanimation.zip) animation, if present
++static const char STOCK_ANIMATION_SOUND_FILE[] = "/product/media/bootsound.wav";
+ static const char APEX_BOOTANIMATION_FILE[] = "/apex/com.android.bootanimation/etc/bootanimation.zip";
+ static const char OEM_SHUTDOWNANIMATION_FILE[] = "/oem/media/shutdownanimation.zip";
+ static const char PRODUCT_SHUTDOWNANIMATION_FILE[] = "/product/media/shutdownanimation.zip";
+@@ -961,7 +964,24 @@
+     initTexture(&mAndroid[0], mAssets, "images/android-logo-mask.png");
+     initTexture(&mAndroid[1], mAssets, "images/android-logo-shine.png");
+ 
+-    mCallbacks->init({});
++    // Sound for the stock animation too: STOCK_ANIMATION_SOUND_FILE (WAV, as a bootanimation.zip part's audio.wav),
++    // played once through the same callbacks (audioplay) as a zip's first part. Only at boot: the callbacks check
++    // playSoundsAllowed() (no runtime restarts, no shutdown, persist.sys.bootanim.play_sound).
++    static std::string stockSound;
++    if (!mShuttingDown && android::base::ReadFileToString(STOCK_ANIMATION_SOUND_FILE, &stockSound) &&
++        !stockSound.empty()) {
++        Vector<Animation::Part> soundParts;
++        Animation::Part soundPart{};
++        soundPart.count = 1;
++        soundPart.animation = nullptr;
++        soundPart.audioData = reinterpret_cast<uint8_t*>(stockSound.data());
++        soundPart.audioLength = static_cast<int>(stockSound.size());
++        soundParts.add(soundPart);
++        mCallbacks->init(soundParts);
++        mCallbacks->playPart(0, soundParts[0], 0);
++    } else {
++        mCallbacks->init({});
++    }
+ 
+     // clear screen
+     glDisable(GL_DITHER);

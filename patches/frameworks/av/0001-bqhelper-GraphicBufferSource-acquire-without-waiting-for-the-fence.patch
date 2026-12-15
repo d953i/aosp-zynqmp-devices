@@ -1,0 +1,32 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] bqhelper: GraphicBufferSource: acquire without waiting for the fence
+
+The BufferItemConsumer-based GraphicBufferSource (WB_MEDIA_MIGRATION) acquires input buffers with
+BufferItemConsumer::acquireBuffer(), whose waitForFence defaults to true. acquireBuffer_l() runs from
+onFrameAvailable(), i.e. inside the producer's queueBuffer() binder call, so a producer that queues
+GPU-rendered buffers is blocked until the GPU has finished: SurfaceFlinger mirroring a display to a
+MediaCodec input surface (screenrecord, scrcpy) waited for its own virtual-display composition on
+every frame. On an AMD ZCU104 (Mali-400) SurfaceFlinger's queueBuffer to the encoder took 6-16 ms
+per frame and recording ran at ~16 fps.
+
+The deprecated implementation acquired through IGraphicBufferConsumer::acquireBuffer(), which does
+not wait; the acquire fence is kept with the buffer (AcquiredBuffer) and the codec waits for it when
+it consumes the buffer. Do the same here.
+
+---
+--- a/media/module/bqhelper/flagged_files/GraphicBufferSource.inc
++++ b/media/module/bqhelper/flagged_files/GraphicBufferSource.inc
+@@ -848,7 +848,12 @@
+ 
+ status_t GraphicBufferSource::acquireBuffer_l(VideoBuffer* ab) {
+     BufferItem bi;
+-    status_t err = mBufferItemConsumer->acquireBuffer(&bi, 0);
++    // Do not wait for the acquire fence here: the fence travels with the buffer (AcquiredBuffer below)
++    // and the codec waits for it when it consumes the buffer, as with IGraphicBufferConsumer's
++    // acquireBuffer() in the deprecated implementation. Waiting here blocked onFrameAvailable(), which
++    // runs inside the producer's queueBuffer() binder call: a virtual display mirrored to the encoder
++    // made SurfaceFlinger wait for the GPU to finish its composition on every frame.
++    status_t err = mBufferItemConsumer->acquireBuffer(&bi, 0, /*waitForFence=*/false);
+     if (err == BufferQueue::NO_BUFFER_AVAILABLE) {
+         // shouldn't happen
+         ALOGW("acquireBuffer_l: frame was not available");

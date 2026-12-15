@@ -1,0 +1,96 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] hwc: vendor.hwc.drm.preferred_mode property for the boot mode
+
+drm_hwcomposer boots in the first mode KMS flags preferred (the monitor's EDID choice); a video= kernel argument
+only marks a mode USERDEF. The ZCU104 (Mali-400 MP2) needs 1280x720 by default: every full-screen frame costs
+2.25x more GPU time at 1920x1080. vendor.hwc.drm.preferred_mode = "WxH" or "WxH@Hz" makes the matching mode (closest
+refresh rate) the preferred config; no match keeps the KMS preference.
+
+---
+--- a/utils/properties.h	2026-12-12 14:00:30.418403839 -0500
++++ b/utils/properties.h	2026-12-12 14:00:30.418420214 -0500
+@@ -30,6 +30,8 @@
+  public:
+   static auto IsPresentFenceNotReliable() -> bool;
+   static auto InternalDisplayNames() -> std::string;
++  /* vendor.hwc.drm.preferred_mode: "WxH" or "WxH@Hz", the boot mode instead of the KMS preferred one */
++  static auto PreferredMode() -> std::string;
+   static auto UseOverlayPlanes() -> bool;
+   static auto ScaleWithGpu() -> bool;
+   static auto EnableVirtualDisplay() -> bool;
+--- a/utils/properties.cpp	2026-12-12 14:00:30.419085629 -0500
++++ b/utils/properties.cpp	2026-12-12 14:00:30.419108680 -0500
+@@ -173,6 +173,12 @@
+   return {buf};
+ }
+ 
++auto Properties::PreferredMode() -> std::string {
++  char buf[PROPERTY_VALUE_MAX] = {};
++  property_get("vendor.hwc.drm.preferred_mode", buf, "");
++  return {buf};
++}
++
+ auto Properties::UseOverlayPlanes() -> bool {
+   return (property_get_bool("ro.vendor.hwc.use_overlay_planes", 1) != 0);
+ }
+--- a/hwc/HwcDisplayConfigs.cpp	2026-12-12 14:00:30.419677800 -0500
++++ b/hwc/HwcDisplayConfigs.cpp	2026-12-12 14:00:30.419699414 -0500
+@@ -20,6 +20,7 @@
+ #include <xf86drmMode.h>
+ 
+ #include <cmath>
++#include <cstdio>
+ #include <cstdint>
+ #include <cstring>
+ #include <optional>
+@@ -30,6 +31,7 @@
+ #include "drm/DrmConnector.h"
+ #include "drm/DrmMode.h"
+ #include "utils/log.h"
++#include "utils/properties.h"
+ 
+ constexpr uint32_t kHeadlessModeDisplayWidthMm = 163;
+ constexpr uint32_t kHeadlessModeDisplayHeightMm = 122;
+@@ -192,6 +194,42 @@
+     return std::nullopt;
+   }
+ 
++  /* vendor.hwc.drm.preferred_mode ("WxH" or "WxH@Hz"): boot in that mode instead of the KMS (EDID)
++   * preferred one, e.g. a lower resolution for a weak GPU (AMD ZCU104, Mali-400). The closest refresh
++   * rate wins; without a match the KMS preference stays. The user can still pick any mode. */
++  const std::string want = Properties::PreferredMode();
++  if (!want.empty()) {
++    int want_w = 0;
++    int want_h = 0;
++    float want_hz = 0.0F;
++    const int n = sscanf(want.c_str(), "%dx%d@%f", &want_w, &want_h, &want_hz);
++    ConfigId best = 0;
++    float best_err = 0.0F;
++    if (n >= 2) {
++      for (const auto &[id, config] : configs.hwc_configs) {
++        const auto &raw = config.mode.GetRawMode();
++        if (static_cast<int>(raw.hdisplay) != want_w ||
++            static_cast<int>(raw.vdisplay) != want_h) {
++          continue;
++        }
++        const float err =
++            n == 3 ? std::fabs(static_cast<float>(config.mode.GetVRefresh()) - want_hz) : 0.0F;
++        if (best == 0 || err < best_err) {
++          best = id;
++          best_err = err;
++        }
++      }
++    }
++    if (best != 0) {
++      ALOGI("Preferred mode %s from vendor.hwc.drm.preferred_mode=%s",
++            configs.hwc_configs[best].mode.GetName().c_str(), want.c_str());
++      configs.preferred_config_id = best;
++    } else {
++      ALOGW("vendor.hwc.drm.preferred_mode=%s: no such mode, keeping the KMS preferred one",
++            want.c_str());
++    }
++  }
++
+   /* We must have preferred mode. Set first mode as preferred
+    * in case KMS haven't reported anything. */
+   if (configs.preferred_config_id == 0) {

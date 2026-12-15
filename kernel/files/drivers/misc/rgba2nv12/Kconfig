@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-2.0
+config RGBA2NV12
+	tristate "ZynqMP PL RGBA8888 to NV12 converter"
+	depends on OF && HAS_IOMEM && DMA_SHARED_BUFFER
+	help
+	  Driver of the RGBA -> NV12 conversion engine IP in the PL (hdl/rgba2nv12, any ZynqMP board with the VCU:
+	  ZCU104, KV260, ...), the VCU encoder's input format conversion: /dev/rgba2nv12, dma-buf in, dma-buf out.

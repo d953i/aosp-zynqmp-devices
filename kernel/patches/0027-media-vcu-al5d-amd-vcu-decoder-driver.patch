@@ -1,0 +1,28 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] media: platform: AMD ZynqMP VCU decoder driver (al5d, kernel/files)
+
+Builds drivers/media/platform/vcu-al5d (AMD Xilinx/vcu-modules al5d + common, added by kernel/files) with
+VIDEO_VCU_AL5D, next to the mainline allegro-dvt encoder.
+
+diff -urN a/drivers/media/platform/Kconfig b/drivers/media/platform/Kconfig
+--- a/drivers/media/platform/Kconfig	2026-12-14 20:13:35.008819729 -0500
++++ b/drivers/media/platform/Kconfig	2026-12-14 20:13:35.019292701 -0500
+@@ -63,6 +63,7 @@
+ 
+ # Platform drivers - Please keep it alphabetically sorted
+ source "drivers/media/platform/allegro-dvt/Kconfig"
++source "drivers/media/platform/vcu-al5d/Kconfig"
+ source "drivers/media/platform/amlogic/Kconfig"
+ source "drivers/media/platform/amphion/Kconfig"
+ source "drivers/media/platform/aspeed/Kconfig"
+diff -urN a/drivers/media/platform/Makefile b/drivers/media/platform/Makefile
+--- a/drivers/media/platform/Makefile	2026-12-14 20:13:35.009248424 -0500
++++ b/drivers/media/platform/Makefile	2026-12-14 20:13:35.023819720 -0500
+@@ -6,6 +6,7 @@
+ # Place here, alphabetically sorted by directory
+ # (e. g. LC_ALL=C sort Makefile)
+ obj-y += allegro-dvt/
++obj-y += vcu-al5d/
+ obj-y += amlogic/
+ obj-y += amphion/
+ obj-y += aspeed/

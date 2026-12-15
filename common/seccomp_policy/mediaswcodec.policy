@@ -1,0 +1,7 @@
+# device specific syscalls
+# extension of frameworks/av/services/mediacodec/seccomp_policy/mediaswcodec-arm64.policy
+sysinfo: 1
+# Mesa (libgallium_dri, loaded through the minigbm gbm_mesa mapper when a codec maps gralloc buffers, e.g. encoding
+# from a Surface: scrcpy, screen recording) calls sched_getaffinity in its CPU detection; minijail killed the codec
+# with SIGSYS ("blocked syscall: sched_getaffinity", 2026-12-10)
+sched_getaffinity: 1

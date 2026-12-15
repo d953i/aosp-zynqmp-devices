@@ -1,0 +1,85 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] drm/lima: high scheduler priority for contexts of real-time threads
+
+All lima contexts used DRM_SCHED_PRIORITY_NORMAL, so SurfaceFlinger's composition queued behind app frames on the
+GPU: on the ZCU104 (Mali-400 MP2) RenderEngine's PP jobs waited a median 6.7 ms behind the launcher's RenderThread
+jobs before their 5.5 ms run, the frame flipped late and drm_hwcomposer then blocked the next present ~6 ms. A
+context created by a real-time thread (SurfaceFlinger's RenderEngine thread is SCHED_FIFO) now gets the high run
+queue: its jobs run next. Jobs are not preempted.
+
+---
+--- a/drivers/gpu/drm/lima/lima_ctx.c
++++ b/drivers/gpu/drm/lima/lima_ctx.c
+@@ -2,6 +2,7 @@
+ /* Copyright 2018-2019 Qiang Yu <yuq825@gmail.com> */
+ 
+ #include <linux/pid.h>
++#include <linux/sched/rt.h>
+ #include <linux/slab.h>
+ 
+ #include "lima_device.h"
+@@ -10,8 +11,17 @@
+ int lima_ctx_create(struct lima_device *dev, struct lima_ctx_mgr *mgr, u32 *id)
+ {
+ 	struct lima_ctx *ctx;
++	enum drm_sched_priority prio;
+ 	int i, err;
+ 
++	/*
++	 * Contexts created by a real-time thread get the high run queue: Android's SurfaceFlinger RenderEngine
++	 * thread is SCHED_FIFO, app render threads are not. Lima jobs are not preemptible, but the display
++	 * composition then runs next instead of queueing behind app frames (on the ZCU104 Mali-400 it waited a
++	 * median 6.7 ms behind the launcher's jobs, flipped late and blocked the next present, 2026-12-13).
++	 */
++	prio = rt_task(current) ? DRM_SCHED_PRIORITY_HIGH : DRM_SCHED_PRIORITY_NORMAL;
++
+ 	ctx = kzalloc(sizeof(*ctx), GFP_KERNEL);
+ 	if (!ctx)
+ 		return -ENOMEM;
+@@ -19,7 +29,7 @@
+ 	kref_init(&ctx->refcnt);
+ 
+ 	for (i = 0; i < lima_pipe_num; i++) {
+-		err = lima_sched_context_init(dev->pipe + i, ctx->context + i);
++		err = lima_sched_context_init(dev->pipe + i, ctx->context + i, prio);
+ 		if (err)
+ 			goto err_out0;
+ 	}
+@@ -30,6 +40,8 @@
+ 
+ 	ctx->pid = task_pid_nr(current);
+ 	get_task_comm(ctx->pname, current);
++	if (prio == DRM_SCHED_PRIORITY_HIGH)
++		dev_info(dev->dev, "context of %s/%d (real-time): high GPU priority\n", ctx->pname, ctx->pid);
+ 
+ 	return 0;
+ 
+--- a/drivers/gpu/drm/lima/lima_sched.c
++++ b/drivers/gpu/drm/lima/lima_sched.c
+@@ -156,11 +156,12 @@
+ }
+ 
+ int lima_sched_context_init(struct lima_sched_pipe *pipe,
+-			    struct lima_sched_context *context)
++			    struct lima_sched_context *context,
++			    enum drm_sched_priority priority)
+ {
+ 	struct drm_gpu_scheduler *sched = &pipe->base;
+ 
+-	return drm_sched_entity_init(&context->base, DRM_SCHED_PRIORITY_NORMAL,
++	return drm_sched_entity_init(&context->base, priority,
+ 				     &sched, 1, NULL);
+ }
+ 
+--- a/drivers/gpu/drm/lima/lima_sched.h
++++ b/drivers/gpu/drm/lima/lima_sched.h
+@@ -93,7 +93,8 @@
+ void lima_sched_task_fini(struct lima_sched_task *task);
+ 
+ int lima_sched_context_init(struct lima_sched_pipe *pipe,
+-			    struct lima_sched_context *context);
++			    struct lima_sched_context *context,
++			    enum drm_sched_priority priority);
+ void lima_sched_context_fini(struct lima_sched_pipe *pipe,
+ 			     struct lima_sched_context *context);
+ struct dma_fence *lima_sched_context_queue_task(struct lima_sched_task *task);

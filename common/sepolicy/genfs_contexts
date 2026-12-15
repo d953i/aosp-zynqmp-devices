@@ -1,0 +1,19 @@
+# AMD ZynqMP sysfs labels (2026-12-10, from the boot-log denials)
+# Mali-400 (lima): libdrm/Mesa/minigbm read the GPU's uevent in every graphics client
+genfscon sysfs /devices/platform/axi/fd4b0000.gpu u:object_r:sysfs_gpu:s0
+# DisplayPort (DPSUB, the KMS card): its uevent is read the same way (second 2026-12-10 boot)
+genfscon sysfs /devices/platform/axi/fd4a0000.display u:object_r:sysfs_gpu:s0
+# USB 3.0 host controller tree: system_server reads xhci uevents and HID attributes ("country") of USB keyboards/mice
+genfscon sysfs /devices/platform/axi/ff9d0000.usb u:object_r:sysfs_usb:s0
+# SD card (SD1): init writes queue/discard_max_bytes of the boot device (init.rc, /dev/sys/block/by-name/userdata)
+genfscon sysfs /devices/platform/axi/ff170000.mmc/mmc_host u:object_r:sysfs_devices_block:s0
+# ZCU104 M.2 SATA SSD: same discard_max_bytes write by init.rc, plus vold/storaged reading its block queue
+genfscon sysfs /devices/platform/axi/fd0c0000.ahci u:object_r:sysfs_devices_block:s0
+# PL display compositor (the KMS card then): gralloc and system_server read its uevent the same way, else minigbm
+# cannot pick its card (2026-12-14). zcu104_vcu design (ZCU104_PL=zcu104_vcu, zynqmp-zcu104-revC-vcu.dts)
+genfscon sysfs /devices/platform/zcu104-vcu-bus/80110000.pl_compositor u:object_r:sysfs_gpu:s0
+# DP AUX I2C subtree: the DDC/CI monitor backlight (kernel ddcci_dp_bl, /sys/class/backlight/ddcci-dp) that the
+# composer writes; more specific than the display's sysfs_gpu prefix above
+genfscon sysfs /devices/platform/axi/fd4a0000.display/i2c- u:object_r:sysfs_ddcci_backlight:s0
+# /sys/class/backlight: the composer lists it to find the backlight (avc read dir sysfs, 2026-12-13)
+genfscon sysfs /class/backlight u:object_r:sysfs_ddcci_backlight:s0

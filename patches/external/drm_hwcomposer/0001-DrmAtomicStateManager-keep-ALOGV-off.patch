@@ -1,0 +1,25 @@
+From: AOSP17 ZCU104 build scripts
+Subject: [PATCH] drm_hwcomposer: keep ALOGV off in DrmAtomicStateManager.cpp
+
+The file does "#undef NDEBUG" so that assert() works, which also makes liblog set LOG_NDEBUG 0 and compiles its
+ALOGV calls in. On the ZCU104 DPSUB (no GAMMA_LUT property) SetGammaIfNeeded() then logged "Missing optional
+GAMMA_LUT property" on every atomic commit: a logd write per frame, and the main log buffer wrapped within seconds.
+
+---
+ drm/DrmAtomicStateManager.cpp | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/drm/DrmAtomicStateManager.cpp b/drm/DrmAtomicStateManager.cpp
+index 0afce71..0be0045 100644
+--- a/drm/DrmAtomicStateManager.cpp
++++ b/drm/DrmAtomicStateManager.cpp
+@@ -15,6 +15,9 @@
+  */
+
+ #undef NDEBUG /* Required for assert to work */
++/* ...but keep ALOGV off: liblog derives LOG_NDEBUG from NDEBUG, and this file logged "Missing optional
++ * GAMMA_LUT property" on every frame (ZCU104 DPSUB has no gamma LUT) */
++#define LOG_NDEBUG 1
+
+ #define ATRACE_TAG ATRACE_TAG_GRAPHICS
+

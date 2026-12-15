@@ -1,0 +1,20 @@
+subsystem usbmisc
+    devname uevent_devname
+
+/dev/sw_sync              0660   root       graphics
+/dev/dri/card0            0660   system     graphics
+/dev/dri/renderD128       0666   system     graphics
+# All V4L2 video nodes (VCU encoder, USB cameras: their numbers depend on probe order) for the camera HAL and the
+# Codec2 service (group camera)
+#/dev/video0               0660   system     camera
+#/dev/video1               0660   system     camera
+/dev/video*               0660   system     camera
+# PL RGBA -> NV12 engine IP of the ZynqMP VCU designs, for the Codec2 service (group camera)
+/dev/rgba2nv12            0660   system     camera
+/dev/ttyPS*               0660   system     system
+# R5 cores' rpmsg endpoints (/dev/rpmsgN) and rpmsg_ctrlN: the RPU HAL (shared/rpu) runs as system
+/dev/rpmsg*               0660   system     system
+# DDC/CI brightness of the DP monitor (kernel ddcci_dp_bl): drm_hwcomposer (user system) writes them; root-owned
+# 0644 it failed with EACCES (2026-12-13)
+/sys/class/backlight/ddcci-dp brightness   0664    system    system
+/sys/class/backlight/ddcci-dp bl_power     0664    system    system

@@ -1,0 +1,25 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] surfaceeffects: ripple: no shader pass while idle
+
+RippleEffectNode.draw() drew the full-size RippleShader rect on every draw, also when no ripple was running.
+SystemUI's AuthRippleScrim (UnlockRippleEffect, a full-window Compose layer in the shade's SceneWindowRootView)
+therefore ran the simplex-noise ripple shader over the whole window on every notification shade frame: one
+draw of ~102 ms of PP time per frame on the ZCU104's Mali-400 at 1280x720 (lima per-draw trace, 2026-12-12), the
+shade at ~7 fps. Draw the effect only while the progress animation is active.
+
+---
+--- a/surfaceeffects/compose/src/com/android/systemui/surfaceeffects/compose/RippleEffectImpl.kt	2026-12-12 14:58:33.793729759 -0500
++++ b/surfaceeffects/compose/src/com/android/systemui/surfaceeffects/compose/RippleEffectImpl.kt	2026-12-12 14:58:33.793971185 -0500
+@@ -127,6 +127,12 @@
+                 0f
+             }
+         drawContent()
++        // Only while the ripple animates: idle, the full-size shader pass (simplex noise, sparkles)
++        // still ran on every redraw of the host, e.g. SystemUI's AuthRippleScrim on every frame of
++        // the notification shade. ~100 ms of GPU time per frame on a Mali-400 (AMD ZCU104, 1280x720).
++        if (progressAnimatableJob?.isActive != true) {
++            return
++        }
+         drawRect(shaderBrush, topLeft = Offset.Zero, size = size)
+     }
+ 

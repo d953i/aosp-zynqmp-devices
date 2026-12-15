@@ -1,0 +1,2 @@
+# RPU HAL (shared/rpu): default firmware per core, cores to start at boot
+ro.vendor.rpu.		u:object_r:vendor_rpu_prop:s0

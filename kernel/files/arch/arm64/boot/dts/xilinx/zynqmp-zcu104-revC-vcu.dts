@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: GPL-2.0+
+/*
+ * ZCU104 rev C with the zcu104_vcu PL design (repository zcu104_vcu, scripts/create_project.tcl; XSA
+ * zcu104_vcu.xsa): VCU, rgba2nv12 and the PL display compositor, nothing else in the PL, no PL pins (any stock
+ * ZCU104). Installed instead of zynqmp-zcu104-revC.dtb when ZCU104_PL=zcu104_vcu (zcu104_pl.conf). Without that
+ * bitstream these nodes hang the bus.
+ *
+ * Design (all registers on M_AXI_HPM0_LPD at 333 MHz through a SmartConnect):
+ *   0x80000000 1 MB  VCU: encoder MCU SRAM +0, encoder +0x9000, VCU_SLCR +0x40000, logicore settings +0x41000
+ *                    (its AXI-Lite port at 100 MHz, behind an asynchronous AXI clock converter)
+ *   0x80100000 64 KB rgba2nv12
+ *   0x80110000 64 KB pl_compositor, 8 planes
+ * Interrupts pl_ps_irq0: In0 VCU = SPI 89, In1 rgba2nv12 = SPI 90, In2 pl_compositor = SPI 91.
+ * Clocks: clk_wiz on pl_clk0 (300 MHz): 333.333 MHz for the whole PL (VCU encoder/decoder/MCU masters to HP0-3/HPC0,
+ * rgba2nv12 and compositor masters to HPC1, register bus), 33.333 MHz VCU PLL reference, 100 MHz VCU AXI-Lite.
+ * Compositor pixel clock = PS dp_video_ref_clk (DP_VIDEO_REF), set by its driver from the mode, up to 300 MHz.
+ * vcu_resetn from its own proc_sys_reset on the AXI-Lite clock: PL reset or EMIO GPIO 0 (gpio 78) high.
+ * Bindings: clock/xlnx,vcu.yaml, soc/xilinx/xlnx,vcu-settings.yaml, media/allegro,al5e.yaml; rgba2nv12 and the
+ * compositor have their own drivers (kernel/patches/0019, drivers/gpu/drm/pl_compositor). Decoder: AMD's al5d
+ * ("al,al5d", Xilinx/vcu-modules device-tree-bindings.txt; kernel/patches/0026 + 0027).
+ */
+
+#include "zynqmp-zcu104-revC.dts"
+
+/ {
+	model = "ZynqMP ZCU104 RevC + zcu104_vcu (VCU, rgba2nv12, PL compositor)";
+
+	/*
+	 * The clk_wiz outputs as fixed factors of pl0_ref: their rates follow pl_clk0, and pl0_ref has consumers (it
+	 * must not be gated by "disabling unused clocks", the whole PL design runs on it)
+	 */
+	vcu_pll_ref: vcu-pll-ref {
+		compatible = "fixed-factor-clock";
+		#clock-cells = <0>;
+		clocks = <&zynqmp_clk PL0_REF>;
+		clock-mult = <1>;
+		clock-div = <9>;
+		clock-output-names = "zcu104_vcu_pll_ref";
+	};
+
+	vcu_lite_clk: vcu-lite-clk {
+		compatible = "fixed-factor-clock";
+		#clock-cells = <0>;
+		clocks = <&zynqmp_clk PL0_REF>;
+		clock-mult = <1>;
+		clock-div = <3>;
+		clock-output-names = "zcu104_vcu_lite";
+	};
+
+	vcu_axi_clk: vcu-axi-clk {
+		compatible = "fixed-factor-clock";
+		#clock-cells = <0>;
+		clocks = <&zynqmp_clk PL0_REF>;
+		clock-mult = <10>;
+		clock-div = <9>;
+		clock-output-names = "zcu104_vcu_axi";
+	};
+
+	zcu104-vcu-bus {
+		compatible = "simple-bus";
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+		/* the root node has no interrupt-parent (the SoC's axi bus sets its own) */
+		interrupt-parent = <&gic>;
+
+		vcu_settings: vcu-settings@80041000 {
+			compatible = "xlnx,vcu-settings", "syscon";
+			reg = <0x0 0x80041000 0x0 0x1000>;
+		};
+
+		xlnx_vcu: vcu@80040000 {
+			compatible = "xlnx,vcu-logicoreip-1.0";
+			reg = <0x0 0x80040000 0x0 0x1000>;
+			reg-names = "vcu_slcr";
+			/*
+			 * pll_ref + aclk for this driver; the decoder child takes its core/MCU clocks by name from this
+			 * node (AMD al5d, xil_clk.c): its own outputs CLK_XVCU_DEC_CORE (2) and CLK_XVCU_DEC_MCU (3)
+			 */
+			clocks = <&vcu_pll_ref>, <&vcu_lite_clk>, <&xlnx_vcu 2>, <&xlnx_vcu 3>;
+			clock-names = "pll_ref", "aclk", "vcu_core_dec", "vcu_mcu_dec";
+			#clock-cells = <1>;
+			#address-cells = <2>;
+			#size-cells = <2>;
+			ranges;
+			/*
+			 * The driver holds the VCU in reset, releases it and then removes the gasket isolation; without
+			 * this line the encoder's registers never answer. Driver value 1 = VCU running = GPIO pin low.
+			 */
+			reset-gpios = <&gpio 78 GPIO_ACTIVE_LOW>;
+
+			/*
+			 * H.264/HEVC decoder MCU (PG252: decoder block at VCU base + 0x20000), AMD's al5d driver
+			 * (kernel/files/drivers/media/platform/vcu-al5d, created by xlnx_vcu as a child device):
+			 * /dev/allegroDecodeIP, firmware al5d.fw + al5d_b.fw, 32 MB MCU memory from CMA. Shares the
+			 * VCU interrupt with the encoder below (both IRQF_SHARED).
+			 */
+			decoder: video-decoder@80020000 {
+				compatible = "al,al5d-1.2", "al,al5d";
+				reg = <0x0 0x80020000 0x0 0x10000>;
+				interrupts = <0 89 4>;
+			};
+		};
+
+		encoder: video-codec@80009000 {
+			compatible = "allegro,al5e-1.1", "allegro,al5e";
+			reg = <0x0 0x80009000 0x0 0x1000>,
+			      <0x0 0x80000000 0x0 0x8000>;
+			reg-names = "regs", "sram";
+			interrupts = <0 89 4>;
+			clocks = <&xlnx_vcu 0>, <&xlnx_vcu 1>,
+				 <&vcu_axi_clk>, <&vcu_axi_clk>, <&vcu_lite_clk>;
+			clock-names = "core_clk", "mcu_clk", "m_axi_core_aclk",
+				      "m_axi_mcu_aclk", "s_axi_lite_aclk";
+		};
+
+		/* RGBA -> NV12 for the encoder input: AXI master on S_AXI_HPC1 (non-coherent), /dev/rgba2nv12 */
+		rgba2nv12@80100000 {
+			compatible = "aosp,rgba2nv12";
+			reg = <0x0 0x80100000 0x0 0x10000>;
+			interrupts = <0 90 4>;
+		};
+
+		/*
+		 * Display compositor: AXI read master on S_AXI_HPC1 (SmartConnect with rgba2nv12), pixel side on
+		 * DP_VIDEO_REF feeding the DPSUB live video input. The DPSUB then has no DMA planes and no DRM device of
+		 * its own: it is the DisplayPort bridge of the pl-compositor DRM device. DP audio and the DP AUX adapter
+		 * (DDC/CI backlight) stay with the DPSUB.
+		 */
+		pl_compositor@80110000 {
+			compatible = "aosp,pl-compositor";
+			reg = <0x0 0x80110000 0x0 0x10000>;
+			interrupts = <0 91 4>;
+			clocks = <&zynqmp_clk DP_VIDEO_REF>;
+			clock-names = "pclk";
+
+			port {
+				plc_out: endpoint {
+					remote-endpoint = <&dpsub_live_in>;
+				};
+			};
+		};
+	};
+};
+
+/* live video from the PL: the PL clock input is dp_video_ref_clk looped back through the PL (dp_video_in_clk) */
+&zynqmp_dpsub {
+	clocks = <&zynqmp_clk TOPSW_LSBUS>,
+		 <&zynqmp_clk DP_AUDIO_REF>,
+		 <&zynqmp_clk DP_VIDEO_REF>,
+		 <&zynqmp_clk DP_VIDEO_REF>;
+	clock-names = "dp_apb_clk", "dp_aud_clk", "dp_vtc_pixel_clk_in", "dp_live_video_in_clk";
+};
+
+&live_video {
+	dpsub_live_in: endpoint {
+		remote-endpoint = <&plc_out>;
+	};
+};

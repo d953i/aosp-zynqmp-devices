@@ -1,0 +1,68 @@
+Subject: drm/lima, arm64: zynqmp: keep the Mali PP1 clock (GPU_PP1_REF) enabled
+
+The ZynqMP GPU node gave lima only bus = GPU_REF and core = GPU_PP0_REF. GPU_PP1_REF had no consumer, so
+"clk: Disabling unused clocks" switched it off at 1.6 s and the second pixel processor hung: "ppmmu1 command 6
+timeout", "resume ip 3 fail", GPU jobs stalled, nothing rendered (ACK 6.18.39 on ZCU104). The node gets the clock
+as "pp1" and lima keeps it enabled (devm_clk_get_optional_enabled, so other Mali-400 boards are unchanged).
+
+diff --git a/arch/arm64/boot/dts/xilinx/zynqmp-clk-ccf.dtsi b/arch/arm64/boot/dts/xilinx/zynqmp-clk-ccf.dtsi
+index 52e122fc7..22154cb6f 100644
+--- a/arch/arm64/boot/dts/xilinx/zynqmp-clk-ccf.dtsi
++++ b/arch/arm64/boot/dts/xilinx/zynqmp-clk-ccf.dtsi
+@@ -124,7 +124,7 @@ &fpd_dma_chan8 {
+ };
+ 
+ &gpu {
+-	clocks = <&zynqmp_clk GPU_REF>, <&zynqmp_clk GPU_PP0_REF>;
++	clocks = <&zynqmp_clk GPU_REF>, <&zynqmp_clk GPU_PP0_REF>, <&zynqmp_clk GPU_PP1_REF>;
+ };
+ 
+ &lpd_dma_chan1 {
+diff --git a/arch/arm64/boot/dts/xilinx/zynqmp.dtsi b/arch/arm64/boot/dts/xilinx/zynqmp.dtsi
+index b55c6b2e8..cbc8f3383 100644
+--- a/arch/arm64/boot/dts/xilinx/zynqmp.dtsi
++++ b/arch/arm64/boot/dts/xilinx/zynqmp.dtsi
+@@ -701,7 +701,7 @@ gpu: gpu@fd4b0000 {
+ 				     <GIC_SPI 132 IRQ_TYPE_LEVEL_HIGH>,
+ 				     <GIC_SPI 132 IRQ_TYPE_LEVEL_HIGH>;
+ 			interrupt-names = "gp", "gpmmu", "pp0", "ppmmu0", "pp1", "ppmmu1";
+-			clock-names = "bus", "core";
++			clock-names = "bus", "core", "pp1";
+ 			power-domains = <&zynqmp_firmware PD_GPU>;
+ 		};
+ 
+diff --git a/drivers/gpu/drm/lima/lima_device.c b/drivers/gpu/drm/lima/lima_device.c
+index 0bf7105c8..89767e531 100644
+--- a/drivers/gpu/drm/lima/lima_device.c
++++ b/drivers/gpu/drm/lima/lima_device.c
+@@ -142,6 +142,18 @@ static int lima_clk_init(struct lima_device *dev)
+ 		return err;
+ 	}
+ 
++	/*
++	 * ZynqMP: the second pixel processor has its own clock (GPU_PP1_REF). Nothing else claims it, so
++	 * "clk: Disabling unused clocks" turned it off and PP1 hung ("ppmmu1 command 6 timeout"). Keep it on.
++	 */
++	dev->clk_pp1 = devm_clk_get_optional_enabled(dev->dev, "pp1");
++	if (IS_ERR(dev->clk_pp1)) {
++		err = PTR_ERR(dev->clk_pp1);
++		if (err != -EPROBE_DEFER)
++			dev_err(dev->dev, "get pp1 clk failed %d\n", err);
++		return err;
++	}
++
+ 	dev->reset = devm_reset_control_array_get_optional_shared(dev->dev);
+ 	if (IS_ERR(dev->reset)) {
+ 		err = PTR_ERR(dev->reset);
+diff --git a/drivers/gpu/drm/lima/lima_device.h b/drivers/gpu/drm/lima/lima_device.h
+index 41b9d7b4b..8e2c60eb9 100644
+--- a/drivers/gpu/drm/lima/lima_device.h
++++ b/drivers/gpu/drm/lima/lima_device.h
+@@ -87,6 +87,7 @@ struct lima_device {
+ 	void __iomem *iomem;
+ 	struct clk *clk_bus;
+ 	struct clk *clk_gpu;
++	struct clk *clk_pp1;
+ 	struct reset_control *reset;
+ 	struct regulator *regulator;
+ 

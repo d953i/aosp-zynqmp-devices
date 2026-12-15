@@ -1,0 +1,10 @@
+# Mesa lima (aospext), as GloDroid common/graphics
+/vendor/lib(64)?/egl/libEGL_mesa\.so			u:object_r:same_process_hal_file:s0
+/vendor/lib(64)?/egl/libGLESv1_CM_mesa\.so		u:object_r:same_process_hal_file:s0
+/vendor/lib(64)?/egl/libGLESv2_mesa\.so			u:object_r:same_process_hal_file:s0
+/vendor/lib(64)?/libgallium_dri\.so			u:object_r:same_process_hal_file:s0
+/vendor/lib(64)?/dri/libgallium_dri\.so			u:object_r:same_process_hal_file:s0
+# libgbm_mesa / dri_gbm: minigbm_gd/sepolicy (built for both GPU choices)
+# SwiftShader Vulkan for per-app ANGLE (device.mk): loaded inside the app by ANGLE; as vendor_file the app was denied
+# reading it, ANGLE's eglInitialize failed and the WebView shell crashed (2026-12-12). Same line as swangle/sepolicy.
+/vendor/lib(64)?/hw/vulkan\.pastel\.so			u:object_r:same_process_hal_file:s0

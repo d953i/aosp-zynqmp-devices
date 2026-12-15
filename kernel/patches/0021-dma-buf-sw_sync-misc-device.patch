@@ -1,0 +1,40 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] dma-buf: sw_sync: also a /dev/sw_sync misc device
+
+sw_sync timelines are only reachable through debugfs (<debugfs>/sync/sw_sync), which Android does not mount for
+HALs. drm_hwcomposer's asynchronous present (AOSP17 ZCU104) returns a sw_sync fence as the present fence of a
+frame that its commit thread hands to KMS later: register the same file operations as a misc device too (each
+open creates a timeline, as with the debugfs file).
+
+---
+--- a/drivers/dma-buf/sync_debug.c
++++ b/drivers/dma-buf/sync_debug.c
+@@ -6,6 +6,7 @@
+  */
+ 
+ #include <linux/debugfs.h>
++#include <linux/miscdevice.h>
+ #include "sync_debug.h"
+ 
+ static struct dentry *dbgfs;
+@@ -122,3 +123,20 @@
+ 	return 0;
+ }
+ late_initcall(sync_debugfs_init);
++
++/*
++ * The same sw_sync interface as /dev/sw_sync (each open is a timeline): user space fences that the opener signals.
++ * Android's drm_hwcomposer returns one as the present fence of a frame it commits later (KMS takes one
++ * non-blocking commit at a time); debugfs is not mounted for it. Access: ueventd + SELinux.
++ */
++static struct miscdevice sw_sync_misc = {
++	.minor = MISC_DYNAMIC_MINOR,
++	.name = "sw_sync",
++	.fops = &sw_sync_debugfs_fops,
++};
++
++static __init int sw_sync_misc_init(void)
++{
++	return misc_register(&sw_sync_misc);
++}
++late_initcall(sw_sync_misc_init);

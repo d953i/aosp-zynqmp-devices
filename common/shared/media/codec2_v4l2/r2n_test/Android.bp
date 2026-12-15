@@ -1,0 +1,7 @@
+// On-board test of the PL RGBA -> NV12 engine IP (/dev/rgba2nv12), userdebug/eng (codec2_v4l2 device.mk)
+cc_binary {
+    name: "r2n_test",
+    vendor: true,
+    srcs: ["r2n_test.c"],
+    cflags: ["-Wall", "-Werror", "-O2"],
+}

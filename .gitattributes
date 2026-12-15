@@ -1,0 +1,13 @@
+# Text files in the repository with LF; Windows tools with CRLF in the checkout
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+# binaries
+*.fw binary
+*.elf binary
+*.bin binary
+*.wav binary
+*.png binary
+*.jpg binary
+*.xsa binary

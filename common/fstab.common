@@ -1,0 +1,17 @@
+# AMD ZynqMP boards on an SD card (dragonboard shared/utils/sdcard-boot/fstab.mmc without *_dlkm, plus a zram swap
+# entry). A/B: the logical partitions are slotselect (slot from androidboot.slot_suffix, set by U-Boot ANDROID_AB).
+# /dev/block/by-name links come from androidboot.boot_devices (board BoardConfig.mk).
+# FBE v2 + metadata encryption (keydirectory=/metadata/vold/metadata_encryption), as NXP's imx8mp fstab: the Android
+# common kernel has dm-default-key (AOSP 16 on linux-xlnx had to run FBE only). The kernel needs F2FS (+UNICODE for
+# casefold), FS_ENCRYPTION, BLK_INLINE_ENCRYPTION(_FALLBACK), DM_DEFAULT_KEY.
+#<src>                         <mnt_point>  <type>  <mnt_flags and options>                                         <fs_mgr_flags>
+system                         /system      erofs   ro                                                               wait,logical,first_stage_mount,slotselect
+vendor                         /vendor      erofs   ro                                                               wait,logical,first_stage_mount,slotselect
+system_ext                     /system_ext  erofs   ro                                                               wait,logical,first_stage_mount,slotselect
+product                        /product     erofs   ro                                                               wait,logical,first_stage_mount,slotselect
+/dev/block/by-name/metadata    /metadata    ext4    noatime,nosuid,nodev,discard                                     wait,formattable,first_stage_mount,check
+/dev/block/by-name/userdata    /data        f2fs    nodev,noatime,nosuid,inlinecrypt,reserve_root=32768              latemount,wait,formattable,fileencryption=aes-256-xts:aes-256-cts:v2+inlinecrypt_optimized,keydirectory=/metadata/vold/metadata_encryption,quota,check,fscompress,checkpoint=fs
+/dev/block/by-name/userdata    /data        ext4    discard,noatime,noauto_da_alloc,data=ordered,user_xattr,barrier=1,inlinecrypt   latemount,wait,formattable,fileencryption=aes-256-xts:aes-256-cts:v2+inlinecrypt_optimized,keydirectory=/metadata/vold/metadata_encryption,quota
+/dev/block/by-name/misc        /misc        emmc    defaults                                                         defaults
+/devices/platform/axi/fe200000.usb/*/usb*   auto  auto  defaults                                                     voldmanaged=usb:auto
+/dev/block/zram0               none         swap    defaults                                                         zramsize=50%

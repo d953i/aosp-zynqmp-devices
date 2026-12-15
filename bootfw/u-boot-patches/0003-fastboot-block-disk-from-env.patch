@@ -1,0 +1,45 @@
+Subject: fastboot block backend: disk from the environment (fastboot_blk_iface / fastboot_blk_dev)
+
+Android on the ZCU104 can live on the SD card (mmc 0) or on the M.2 SATA SSD (scsi 0), chosen at run time (U-Boot
+variable android_media, see uboot_android.config). The boot command sets fastboot_blk_iface/fastboot_blk_dev to the
+chosen disk; when they are unset the build-time CONFIG_FASTBOOT_FLASH_BLOCK_INTERFACE_NAME/DEVICE_ID apply. Also fixes
+the "no such device" check (it tested the pointer to the descriptor pointer, so a missing disk was not caught).
+
+diff -ruN a/drivers/fastboot/fb_block.c b/drivers/fastboot/fb_block.c
+--- a/drivers/fastboot/fb_block.c	2026-12-10 20:08:52.899411439 -0500
++++ b/drivers/fastboot/fb_block.c	2026-12-10 20:08:52.905894472 -0500
+@@ -7,6 +7,7 @@
+ #include <div64.h>
+ #include <fastboot.h>
+ #include <fastboot-internal.h>
++#include <env.h>
+ #include <fb_block.h>
+ #include <image-sparse.h>
+ #include <malloc.h>
+@@ -133,8 +134,15 @@
+ 	const char *interface = config_opt_enabled(CONFIG_FASTBOOT_FLASH_BLOCK,
+ 						   CONFIG_FASTBOOT_FLASH_BLOCK_INTERFACE_NAME,
+ 						   NULL);
+-	const int device = config_opt_enabled(CONFIG_FASTBOOT_FLASH_BLOCK,
+-					      CONFIG_FASTBOOT_FLASH_BLOCK_DEVICE_ID, -1);
++	int device = config_opt_enabled(CONFIG_FASTBOOT_FLASH_BLOCK,
++					CONFIG_FASTBOOT_FLASH_BLOCK_DEVICE_ID, -1);
++	const char *env_interface = env_get("fastboot_blk_iface");
++
++	/* ZCU104: Android on the SD card (mmc 0) or the SATA SSD (scsi 0), chosen at run time */
++	if (env_interface && *env_interface) {
++		interface = env_interface;
++		device = env_get_ulong("fastboot_blk_dev", 10, 0);
++	}
+ 
+ 	if (!part_name || !strcmp(part_name, "")) {
+ 		fastboot_fail("partition not given", response);
+@@ -146,7 +154,7 @@
+ 	}
+ 
+ 	*dev_desc = blk_get_dev(interface, device);
+-	if (!dev_desc) {
++	if (!*dev_desc) {
+ 		fastboot_fail("no such device", response);
+ 		return -ENODEV;
+ 	}

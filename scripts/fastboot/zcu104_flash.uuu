@@ -1,0 +1,24 @@
+uuu_version 1.4.182
+
+# NXP uuu list for the ZCU104 (AOSP 17), like the i.MX8 emmc_burn_*.lst lists. Run from the image folder:
+#   uuu zcu104_flash.uuu
+# Unlike i.MX, uuu cannot load the boot loader over USB here (no SDP on ZynqMP): the SD card must already boot
+# U-Boot and U-Boot must be in fastboot mode (adb reboot bootloader, or "fastboot usb 0" at the U-Boot prompt).
+# U-Boot's fastboot USB ID is 18D1:4EE0; ucmd needs CONFIG_FASTBOOT_UUU_SUPPORT (bootfw/uboot_android.config).
+CFG: FB: -vid 0x18D1 -pid 0x4EE0
+
+# both slots the same: super.img holds slot a's and slot b's logical partitions, so U-Boot can fall back to b
+FB[-t 600000]: flash boot_a boot.img
+FB[-t 600000]: flash boot_b boot.img
+FB[-t 600000]: flash vendor_boot_a vendor_boot.img
+FB[-t 600000]: flash vendor_boot_b vendor_boot.img
+FB[-t 600000]: flash super super.img
+# boot firmware on the FAT partition: download to the fastboot buffer (0x10000000), U-Boot sets ${filesize}
+FB: download -f BOOT.BIN
+FB: ucmd fatwrite mmc 0:1 0x10000000 BOOT.BIN ${filesize}
+# A/B control block: U-Boot recreates it (slot a first) when misc is empty
+FB[-t 600000]: erase misc
+FB[-t 600000]: erase metadata
+FB[-t 600000]: erase userdata
+FB: ucmd reset
+FB: done

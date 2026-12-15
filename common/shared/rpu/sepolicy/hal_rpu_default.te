@@ -1,0 +1,34 @@
+# vendor.amd.hardware.rpu service (shared/rpu): R5 cores through Linux remoteproc sysfs and the rpmsg_char devices
+type hal_rpu_default, domain;
+type hal_rpu_default_exec, exec_type, vendor_file_type, file_type;
+init_daemon_domain(hal_rpu_default)
+
+# AIDL service vendor.amd.hardware.rpu.IRpu/default (service_contexts). A HAL server, so system-side clients
+# (the platform-signed RPU Demo app, platform_app) may call it under the Treble binder rules.
+type hal_rpu_service, hal_service_type, service_manager_type;
+typeattribute hal_rpu_default halserverdomain;
+binder_use(hal_rpu_default)
+add_service(hal_rpu_default, hal_rpu_service)
+allow platform_app hal_rpu_service:service_manager find;
+allow platform_app hal_rpu_default:binder { call transfer };
+
+# /sys/class/remoteproc/remoteprocN/{name,state,firmware} (genfs_contexts: the RPU cluster device) and the
+# /sys/class/{remoteproc,rpmsg} links to them
+type sysfs_rpu, sysfs_type, fs_type;
+allow hal_rpu_default sysfs_rpu:dir r_dir_perms;
+allow hal_rpu_default sysfs_rpu:file rw_file_perms;
+allow hal_rpu_default sysfs_rpu:lnk_file read;
+allow hal_rpu_default sysfs:dir r_dir_perms;
+allow hal_rpu_default sysfs:lnk_file read;
+
+# /dev/rpmsgN: one per announced "rpmsg-raw" endpoint (ueventd: system:system 0660). rpmsg_device is a platform
+# type (system/sepolicy public/device.te); declaring it here again failed checkpolicy ("Duplicate declaration").
+allow hal_rpu_default rpmsg_device:chr_file rw_file_perms;
+
+# start() checks that the firmware file exists (the kernel loads it): /vendor/firmware is plain vendor_file in
+# AOSP 17 (no vendor_firmware_file type), which vendor domains may already read
+
+# ro.vendor.rpu.* (device.mk)
+vendor_internal_prop(vendor_rpu_prop)
+get_prop(hal_rpu_default, vendor_rpu_prop)
+set_prop(vendor_init, vendor_rpu_prop)

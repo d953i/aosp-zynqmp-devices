@@ -1,0 +1,349 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] FormatConverter: RGB(A) to NV12 in the FPGA (ZynqMP PL rgba2nv12 engine)
+
+The ZynqMP PL designs (ZCU104, KV260, ...) can have an RGBA -> NV12 engine next to the VCU (hdl/rgba2nv12, kernel
+driver /dev/rgba2nv12): memory to memory between the encoder's RGB(A) input buffer and the NV12 block, both
+physically contiguous dma-bufs, ~1 ms per 1280x720 frame and no CPU or GPU time (GpuYuvConverter: ~2.9 ms of the
+Mali-400 per frame, shared with the UI). PlYuvConverter goes first when the device exists, the GPU and CPU paths
+stay the fallback (per frame; off after repeated failures). Explicit RGBA/RGBX/BGRA input is converted before
+convertBlock() maps the input (the CPU mapping alone cost ~0.5 ms per 720p frame; the acquire fence is waited
+instead), IMPLEMENTATION_DEFINED after the mapping shows an RGB layout. vendor.v4l2_codec2.pl_convert=0 turns it off.
+
+---
+--- a/common/Android.bp
++++ b/common/Android.bp
+@@ -20,6 +20,7 @@
+         "EncodeHelpers.cpp",
+         "FormatConverter.cpp",
+         "GpuYuvConverter.cpp",
++        "PlYuvConverter.cpp",
+         "Fourcc.cpp",
+         "H264.cpp",
+         "H264NalParser.cpp",
+--- a/common/FormatConverter.cpp
++++ b/common/FormatConverter.cpp
+@@ -8,6 +8,7 @@
+ 
+ #include <v4l2_codec2/common/FormatConverter.h>
+ #include <v4l2_codec2/common/GpuYuvConverter.h>
++#include <v4l2_codec2/common/PlYuvConverter.h>
+ 
+ #include <inttypes.h>
+ #include <string.h>
+@@ -206,6 +207,8 @@
+ 
+     // AMD ZynqMP: RGB(A) -> NV12 on the GPU first (GpuYuvConverter), the CPU conversion as fallback
+     if (mOutFormat == VideoPixelFormat::NV12) mGpu = GpuYuvConverter::create();
++    // ZynqMP PL design: the FPGA's RGBA -> NV12 engine before the GPU (PlYuvConverter)
++    if (mOutFormat == VideoPixelFormat::NV12) mPl = PlYuvConverter::create();
+ 
+     return C2_OK;
+ }
+@@ -252,12 +255,39 @@
+                                           const C2ConstGraphicBlock& inputBlock,
+                                           C2ConstGraphicBlock* convertedBlock) {
+     ATRACE_CALL();
++    // AMD ZynqMP: the PL engine (PlYuvConverter) needs no CPU mapping of the input: try it before map() for
++    // explicit RGB(A) gralloc formats (~0.5 ms of this thread per 1280x720 frame)
++    if (mPl && mPl->enabled() && mOutFormat == VideoPixelFormat::NV12 && isReady()) {
++        BlockEntry* entry = mAvailableQueue.front();
++        if (mPl->convert(inputBlock, *entry->mBlock, mVisibleSize, /*inputMapped=*/false)) {
++            entry->mAssociatedFrameIndex = frameIndex;
++            mAvailableQueue.pop();
++            *convertedBlock = entry->mBlock->share(C2Rect(mVisibleSize.width, mVisibleSize.height),
++                                                   C2Fence());
++            return C2_OK;
++        }
++    }
+     const C2GraphicView& inputView = inputBlock.map().get();
+     C2PlanarLayout inputLayout = inputView.layout();
+ 
+     // AMD ZynqMP: RGB(A) input (also IMPLEMENTATION_DEFINED backed by RGBA, the mirror display of
+     // screenrecord/scrcpy) to NV12 on the GPU: ~20 ms of all four A53 cores per 1280x720 frame on the
+     // CPU path below. That path stays the fallback; the GPU path is off unless vendor.v4l2_codec2.gpu_convert=1.
++    // The PL engine (PlYuvConverter, /dev/rgba2nv12) goes first when the PL design has it: no CPU or GPU time
++    // (here for IMPLEMENTATION_DEFINED input with an RGB layout; explicit RGB formats already went above).
++    if (mPl && mPl->enabled() && mOutFormat == VideoPixelFormat::NV12 &&
++        (inputLayout.type == C2PlanarLayout::TYPE_RGB ||
++         static_cast<uint32_t>(inputLayout.type) == 0u) &&
++        isReady()) {
++        BlockEntry* entry = mAvailableQueue.front();
++        if (mPl->convert(inputBlock, *entry->mBlock, mVisibleSize, /*inputMapped=*/true)) {
++            entry->mAssociatedFrameIndex = frameIndex;
++            mAvailableQueue.pop();
++            *convertedBlock = entry->mBlock->share(C2Rect(mVisibleSize.width, mVisibleSize.height),
++                                                   C2Fence());
++            return C2_OK;
++        }
++    }
+     if (mGpu && mGpu->enabled() && mOutFormat == VideoPixelFormat::NV12 &&
+         (inputLayout.type == C2PlanarLayout::TYPE_RGB ||
+          static_cast<uint32_t>(inputLayout.type) == 0u) &&
+--- a/common/include/v4l2_codec2/common/FormatConverter.h
++++ b/common/include/v4l2_codec2/common/FormatConverter.h
+@@ -19,6 +19,7 @@
+ 
+ class GraphicBuffer;
+ class GpuYuvConverter;  // GpuYuvConverter.h (EGL/GLES) only in FormatConverter.cpp
++class PlYuvConverter;
+ 
+ // ImplDefinedToRGBXMap can provide the layout for RGB-backed IMPLEMENTATION_DEFINED format case,
+ // which will be failed to map by C2AllocationGralloc::map(). When the instance is created, it will
+@@ -109,6 +110,8 @@
+ 
+     // RGB(A) -> NV12 on the GPU (AMD ZynqMP), nullptr: CPU only.
+     std::unique_ptr<GpuYuvConverter> mGpu;
++    // RGB(A) -> NV12 in the FPGA (ZynqMP PL design, /dev/rgba2nv12), nullptr: none.
++    std::unique_ptr<PlYuvConverter> mPl;
+ 
+     // The output pixel format.
+     VideoPixelFormat mOutFormat = VideoPixelFormat::UNKNOWN;
+--- a/common/include/v4l2_codec2/common/PlYuvConverter.h
++++ b/common/include/v4l2_codec2/common/PlYuvConverter.h
+@@ -0,0 +1,56 @@
++// Copyright 2026 AMD ZynqMP AOSP port. Use of this source code is governed by a BSD-style license that can
++// be found in the LICENSE file.
++
++#ifndef ANDROID_V4L2_CODEC2_COMMON_PL_YUV_CONVERTER_H
++#define ANDROID_V4L2_CODEC2_COMMON_PL_YUV_CONVERTER_H
++
++#include <stddef.h>
++
++#include <map>
++#include <memory>
++
++#include <C2Buffer.h>
++#include <ui/Size.h>
++
++namespace android {
++
++// RGBA_8888 (also BGRA_8888, RGBX_8888, IMPLEMENTATION_DEFINED backed by RGBA) -> NV12 in the FPGA: the
++// RGBA -> NV12 engine IP in the ZynqMP PL (hdl/rgba2nv12, kernel driver /dev/rgba2nv12).
++// Memory to memory between the input and output dma-bufs, both physically contiguous (scanout / video encoder
++// gralloc buffers), ~1 ms per 1280x720 frame, no CPU or GPU time. BT.601 limited range as libyuv's ABGRToNV12.
++// Absent device (other PL designs) or vendor.v4l2_codec2.pl_convert=0: create() returns nullptr.
++class PlYuvConverter {
++public:
++    static std::unique_ptr<PlYuvConverter> create();
++    ~PlYuvConverter();
++
++    // Converts the visible |size| of |input| into the NV12 |output| block. false: not done (the caller
++    // converts another way); after repeated failures the converter disables itself.
++    // |inputMapped| false: called before the caller maps the input (no CPU mapping at all: ~0.5 ms per 720p
++    // frame of the codec thread): only explicit RGBA/RGBX/BGRA gralloc formats are taken, the acquire fence is
++    // waited here. true: the caller mapped it and saw an RGB layout, IMPLEMENTATION_DEFINED is taken as RGBA too.
++    bool convert(const C2ConstGraphicBlock& input, C2GraphicBlock& output, const ui::Size& size,
++                 bool inputMapped);
++    bool enabled() const { return mEnabled; }
++
++private:
++    struct OutputLayout {
++        int stride = 0;       // Y and UV rows
++        ptrdiff_t offsetUV = 0;
++    };
++
++    explicit PlYuvConverter(int fd) : mFd(fd) {}
++    const OutputLayout* outputLayout(C2GraphicBlock& output);
++    void fail(const char* what);
++
++    int mFd = -1;
++    bool mEnabled = true;
++    bool mLoggedFormat = false;
++    int mFailures = 0;
++    uint64_t mFrames = 0;
++    std::map<const void*, OutputLayout> mOutputs;  // by output block (the converter's own pool)
++};
++
++}  // namespace android
++
++#endif  // ANDROID_V4L2_CODEC2_COMMON_PL_YUV_CONVERTER_H
+--- a/common/PlYuvConverter.cpp
++++ b/common/PlYuvConverter.cpp
+@@ -0,0 +1,187 @@
++// Copyright 2026 AMD ZynqMP AOSP port. Use of this source code is governed by a BSD-style license that can
++// be found in the LICENSE file.
++
++//#define LOG_NDEBUG 0
++#define ATRACE_TAG ATRACE_TAG_VIDEO
++#define LOG_TAG "PlYuvConverter"
++
++#include <v4l2_codec2/common/PlYuvConverter.h>
++
++#include <errno.h>
++#include <fcntl.h>
++#include <inttypes.h>
++#include <linux/ioctl.h>
++#include <linux/types.h>
++#include <string.h>
++#include <sys/ioctl.h>
++#include <unistd.h>
++
++#include <C2AllocatorGralloc.h>
++#include <cutils/properties.h>
++#include <utils/Log.h>
++#include <utils/Trace.h>
++
++namespace android {
++
++namespace {
++
++// kernel/files/include/uapi/misc/rgba2nv12.h of the AMD ZynqMP config repo (not in bionic's kernel headers)
++constexpr uint32_t kFlagSwapRB = 1u << 0;
++struct rgba2nv12_convert {
++    __s32 src_fd;
++    __s32 dst_fd;
++    __s32 dst_uv_fd;
++    __u32 flags;
++    __u64 src_offset;
++    __u64 dst_y_offset;
++    __u64 dst_uv_offset;
++    __u32 width;
++    __u32 height;
++    __u32 src_stride;
++    __u32 dst_stride;
++    __u32 timeout_ms;
++    __u32 cycles;
++};
++#define RGBA2NV12_IOC_CONVERT _IOWR('R', 0x01, struct rgba2nv12_convert)
++
++constexpr const char* kDevice = "/dev/rgba2nv12";
++constexpr int kMaxFailures = 8;
++constexpr uint32_t kEngineClockMHz = 250;
++
++// HAL_PIXEL_FORMAT_*
++constexpr uint32_t kRGBA8888 = 1;
++constexpr uint32_t kRGBX8888 = 2;
++constexpr uint32_t kBGRA8888 = 5;
++constexpr uint32_t kImplementationDefined = 0x22;
++
++}  // namespace
++
++// static
++std::unique_ptr<PlYuvConverter> PlYuvConverter::create() {
++    if (!property_get_bool("vendor.v4l2_codec2.pl_convert", true)) return nullptr;
++    const int fd = open(kDevice, O_RDWR | O_CLOEXEC);
++    if (fd < 0) {
++        if (errno != ENOENT) ALOGW("%s: %s", kDevice, strerror(errno));
++        return nullptr;
++    }
++    ALOGI("PL RGB->NV12 conversion ready (%s)", kDevice);
++    return std::unique_ptr<PlYuvConverter>(new PlYuvConverter(fd));
++}
++
++PlYuvConverter::~PlYuvConverter() {
++    if (mFd >= 0) close(mFd);
++}
++
++void PlYuvConverter::fail(const char* what) {
++    if (++mFailures >= kMaxFailures) {
++        ALOGE("%s failed %d times in a row: PL conversion off", what, mFailures);
++        mEnabled = false;
++    } else {
++        ALOGW("%s failed: this frame on the GPU/CPU", what);
++    }
++}
++
++const PlYuvConverter::OutputLayout* PlYuvConverter::outputLayout(C2GraphicBlock& output) {
++    auto it = mOutputs.find(&output);
++    if (it != mOutputs.end()) return &it->second;
++
++    // plane layout once per block (the converter's own pool): offsets and strides from a mapping
++    C2GraphicView view = output.map().get();
++    if (view.error() != C2_OK) return nullptr;
++    const C2PlanarLayout layout = view.layout();
++    OutputLayout out;
++    out.stride = layout.planes[C2PlanarLayout::PLANE_Y].rowInc;
++    out.offsetUV = view.data()[C2PlanarLayout::PLANE_U] - view.data()[C2PlanarLayout::PLANE_Y];
++    if (view.data()[C2PlanarLayout::PLANE_V] != view.data()[C2PlanarLayout::PLANE_U] + 1 || out.offsetUV <= 0 ||
++        layout.planes[C2PlanarLayout::PLANE_U].rowInc != out.stride || (out.stride & 15) || (out.offsetUV & 15)) {
++        ALOGE("output block is not NV12 with 16-byte aligned rows (Y stride %d, UV offset %td stride %d)",
++              out.stride, out.offsetUV, layout.planes[C2PlanarLayout::PLANE_U].rowInc);
++        return nullptr;
++    }
++    ALOGI("output block %p: NV12, stride %d, UV offset %td", &output, out.stride, out.offsetUV);
++    return &(mOutputs[&output] = out);
++}
++
++bool PlYuvConverter::convert(const C2ConstGraphicBlock& input, C2GraphicBlock& output, const ui::Size& size,
++                             bool inputMapped) {
++    ATRACE_CALL();
++    if (!mEnabled) return false;
++    // engine limits (32..4096 wide in multiples of 4, even heights up to 4096); other sizes go to the GPU/CPU
++    // without counting as failures. Sizes in between are rounded up into the buffers' padding below.
++    if (size.width < 1 || size.width > 4096 || size.height < 1 || size.height > 4096)
++        return false;
++
++    uint32_t width, height, format, stride, igbpSlot, generation;
++    uint64_t usage, igbpId;
++    _UnwrapNativeCodec2GrallocMetadata(input.handle(), &width, &height, &format, &usage, &stride, &generation,
++                                       &igbpId, &igbpSlot);
++    if (format != kRGBA8888 && format != kRGBX8888 && format != kBGRA8888 &&
++        !(inputMapped && format == kImplementationDefined))
++        return false;
++    const C2Rect crop = input.crop();
++    if (crop.left & 3) return false;
++    // e.g. 1366x768: 1368 columns converted, the 2 extra land in the row padding of both buffers
++    uint32_t cw = (static_cast<uint32_t>(size.width) + 3) & ~3u;
++    if (cw < 32) cw = 32;
++    const uint32_t ch = (static_cast<uint32_t>(size.height) + 1) & ~1u;
++    if (crop.left + cw > stride || crop.top + ch > height) return false;
++    if (!mLoggedFormat) {
++        ALOGI("input %ux%u format 0x%x usage 0x%" PRIx64 " stride %u (%s the input mapping)", width, height,
++              format, usage, stride, inputMapped ? "after" : "without");
++        mLoggedFormat = true;
++    }
++    if (!inputMapped) {
++        // the caller's map() is skipped: the producer (SurfaceFlinger's GPU composition) may still be writing
++        C2Fence fence = input.fence();
++        if (fence.wait(100000000 /* 100 ms */) != C2_OK) {
++            fail("acquire fence");
++            return false;
++        }
++    }
++
++    const OutputLayout* out = outputLayout(output);
++    if (!out) {
++        fail("output layout");
++        return false;
++    }
++    if (static_cast<uint32_t>(out->stride) < cw || out->offsetUV < static_cast<ptrdiff_t>(ch) * out->stride)
++        return false;
++    native_handle_t* in = UnwrapNativeCodec2GrallocHandle(input.handle());
++    native_handle_t* dst = UnwrapNativeCodec2GrallocHandle(output.handle());
++    if (!in || !dst || in->numFds < 1 || dst->numFds < 1) {
++        if (in) native_handle_delete(in);
++        if (dst) native_handle_delete(dst);
++        fail("handle");
++        return false;
++    }
++
++    rgba2nv12_convert c = {};
++    c.src_fd = in->data[0];
++    c.dst_fd = dst->data[0];
++    c.dst_uv_fd = -1;
++    c.flags = (format == kBGRA8888) ? kFlagSwapRB : 0;
++    c.src_offset = (static_cast<uint64_t>(crop.top) * stride + crop.left) * 4;
++    c.dst_y_offset = 0;
++    c.dst_uv_offset = static_cast<uint64_t>(out->offsetUV);
++    c.width = cw;
++    c.height = ch;
++    c.src_stride = stride * 4;
++    c.dst_stride = out->stride;
++    c.timeout_ms = 100;
++    const int ret = ioctl(mFd, RGBA2NV12_IOC_CONVERT, &c);
++    const int err = errno;
++    native_handle_delete(in);
++    native_handle_delete(dst);
++    if (ret < 0) {
++        ALOGW("convert %dx%d format %u stride %u: %s", size.width, size.height, format, stride, strerror(err));
++        fail("ioctl");
++        return false;
++    }
++    mFailures = 0;
++    ATRACE_INT("PlYuvConverter us", c.cycles / kEngineClockMHz);
++    if (mFrames++ % 600 == 0)
++        ALOGI("frame %" PRIu64 ": %dx%d in %u us", mFrames, size.width, size.height, c.cycles / kEngineClockMHz);
++    return true;
++}
++
++}  // namespace android

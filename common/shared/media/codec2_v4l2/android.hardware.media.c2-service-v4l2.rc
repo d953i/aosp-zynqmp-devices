@@ -1,0 +1,8 @@
+# Codec2 V4L2 service (VCU H.264 encoder): as AOSP's android.hardware.media.c2-default-service.rc; group camera for
+# /dev/video* (system:camera 0660)
+service android-hardware-media-c2-v4l2-hal /vendor/bin/hw/android.hardware.media.c2-service-v4l2
+    class hal
+    user mediacodec
+    group camera mediadrm drmrpc
+    ioprio rt 4
+    task_profiles ProcessCapacityHigh

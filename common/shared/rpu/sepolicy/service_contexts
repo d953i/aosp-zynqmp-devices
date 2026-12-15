@@ -1,0 +1,2 @@
+# RPU HAL (shared/rpu)
+vendor.amd.hardware.rpu.IRpu/default	u:object_r:hal_rpu_service:s0

@@ -1,0 +1,5 @@
+# vendor type for /dev/dri (as dragonboard sepolicy/file.te)
+type dri_device, dev_type;
+
+# DDC/CI backlight of the DP monitor (genfs_contexts, kernel ddcci_dp_bl)
+type sysfs_ddcci_backlight, sysfs_type, fs_type;

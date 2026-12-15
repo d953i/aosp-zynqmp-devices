@@ -1,0 +1,17 @@
+# Remaining denials of the 2026-12-10 boot log
+
+# keymint (AOSP default) reads ro.serialno for attestation IDs
+get_prop(hal_keymint_default, serialno_prop)
+
+# init.rc writes queue/discard_max_bytes of the SD card (labeled sysfs_devices_block in genfs_contexts)
+allow init sysfs_devices_block:file w_file_perms;
+
+# init removes the cgroups of exited app processes (libprocessgroup "Removed cgroup .../pid_N"): denied, but
+# cgroup_app is a private platform type that vendor policy cannot name (checkpolicy: unknown type); AOSP's own gap
+#allow init cgroup_app:dir rmdir;
+
+# servicemanager calls back into the composer (client callbacks for its lazy-service registration)
+binder_call(servicemanager, hal_graphics_composer_default)
+
+# SecureElement (no secure element on these boards) only tries its optional ART boot image
+dontaudit secure_element system_data_file:file open;

@@ -1,0 +1,108 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] SceneTransitionLayout: skip uninvolved elements, move elements with layers
+
+During a transition every ElementNode ran the full interpolation path on every approach
+measure/placement (computeValue for size and offset, interruption bookkeeping, opacity and scale
+checks), also elements the transition does not touch at all. On the AMD ZCU104 (1.3 GHz
+Cortex-A53) the per-element placement code was ~10% of SystemUI's main thread during a
+notification shade swipe (simpleperf 2026-12-13).
+
+- approachMeasure(): elements that are not shared, have no (preview) transformation for their
+  content, are in the transition's from/to content and have no interruption values left are
+  measured and placed like idle elements (b/324191441).
+- place(): opaque, unscaled elements moved by a transition whose size is not animated are
+  placed with a layer, so a new offset moves the layer instead of invalidating the drawing of
+  the parent (b/291071158).
+
+---
+--- a/packages/SystemUI/compose/scene/src/com/android/compose/animation/scene/Element.kt
++++ b/packages/SystemUI/compose/scene/src/com/android/compose/animation/scene/Element.kt
+@@ -532,12 +532,68 @@
+ 
+         val transition = elementState as? TransitionState.Transition
+ 
++        // Fast path for elements that the running transition does not touch (not shared, no
++        // transformation, no interruption to animate out): their size, offset, alpha and scale
++        // are their idle values, so measure and place them like an idle element instead of
++        // running the full interpolation/interruption code for each of them on every frame.
++        // See b/324191441. On the AMD ZCU104 (1.3 GHz Cortex-A53) the per-element placement
++        // code was ~10% of SystemUI's main thread during a notification shade swipe.
++        if (transition != null && !isInvolvedIn(transition)) {
++            stateInContent.lastAlpha = 1f
++            stateInContent.lastScale = Scale.Default
++            return placeNormally(measurable, constraints)
++        }
++
+         val placeable =
+             measure(layoutImpl, element, transition, stateInContent, measurable, constraints)
+         stateInContent.lastSize = placeable.size()
+         return layout(placeable.width, placeable.height) { place(elementState, placeable) }
+     }
+ 
++    /**
++     * Whether [transition] can change anything about this element in this content: the slow path
++     * of [approachMeasure] / [place] is needed. Conservative: anything unusual returns true.
++     */
++    private fun isInvolvedIn(transition: TransitionState.Transition): Boolean {
++        if (element.key.placeAllCopies) return true
++        val contentKey = content.key
++        val isReplacingOverlay = transition is TransitionState.Transition.ReplaceOverlay
++        if (
++            contentKey != transition.fromContent &&
++                contentKey != transition.toContent &&
++                !(isReplacingOverlay && contentKey == transition.currentScene)
++        ) {
++            // Placement may depend on shouldPlaceElement() or an ancestor transition.
++            return true
++        }
++        if (isAncestorTransition(layoutImpl, transition)) return true
++
++        // Shared between the contents of the transition.
++        var copies = 0
++        if (transition.fromContent in element.stateByContent) copies++
++        if (transition.toContent in element.stateByContent) copies++
++        if (isReplacingOverlay && transition.currentScene in element.stateByContent) copies++
++        if (copies > 1) return true
++
++        if (transition.transformationSpec.transformations(element.key, contentKey) != null) {
++            return true
++        }
++        if (transition.previewTransformationSpec?.transformations(element.key, contentKey) != null) {
++            return true
++        }
++
++        // Values of an interrupted transition still animating out.
++        val state = stateInContent
++        return state.offsetBeforeInterruption != Offset.Unspecified ||
++            state.sizeBeforeInterruption != Element.SizeUnspecified ||
++            state.scaleBeforeInterruption != Scale.Unspecified ||
++            state.alphaBeforeInterruption != Element.AlphaUnspecified ||
++            state.offsetInterruptionDelta != Offset.Zero ||
++            state.sizeInterruptionDelta != IntSize.Zero ||
++            state.scaleInterruptionDelta != Scale.Zero ||
++            state.alphaInterruptionDelta != 0f
++    }
++
+     private fun ApproachMeasureScope.doNotPlace(
+         measurable: Measurable,
+         constraints: Constraints,
+@@ -654,9 +710,17 @@
+                 // TODO(b/291071158): Call placeWithLayer() if offset != IntOffset.Zero and size is
+                 // not animated once b/305195729 is fixed. Test that drawing is not invalidated in
+                 // that case.
+-                log { "place()" }
+                 trackPlaced()
+-                placeable.place(offset)
++                if (transition != null && placeable.size() == stateInContent.targetSize) {
++                    // Moved by the transition, size not animated: place it in its own layer so
++                    // that a new offset only moves the layer instead of invalidating the drawing
++                    // of its parent on every frame (AMD ZCU104 patch, b/291071158).
++                    log { "place() with layer" }
++                    placeable.placeWithLayer(offset)
++                } else {
++                    log { "place()" }
++                    placeable.place(offset)
++                }
+             } else {
+                 log { "placeWithLayer()" }
+                 placeable.placeWithLayer(offset) {

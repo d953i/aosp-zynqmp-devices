@@ -1,0 +1,62 @@
+# AMD ZynqMP boards (layout as dragonboard sepolicy/file_contexts + sdcard-boot): SD1 = ff170000.mmc on the axi bus
+/dev/block/platform/axi/ff170000\.mmc/by-name/super		u:object_r:super_block_device:s0
+/dev/block/platform/axi/ff170000\.mmc/by-name/metadata		u:object_r:metadata_block_device:s0
+/dev/block/platform/axi/ff170000\.mmc/by-name/userdata		u:object_r:userdata_block_device:s0
+/dev/block/platform/axi/ff170000\.mmc/by-name/misc		u:object_r:misc_block_device:s0
+/dev/block/platform/axi/ff170000\.mmc/by-name/boot_[ab]		u:object_r:boot_block_device:s0
+/dev/block/platform/axi/ff170000\.mmc/by-name/vendor_boot_[ab]	u:object_r:boot_block_device:s0
+/dev/block/zram0						u:object_r:swap_block_device:s0
+# ZCU104 M.2 SATA SSD (PS SATA ahci@fd0c0000, androidboot.boot_devices=axi/fd0c0000.ahci): same partitions
+/dev/block/platform/axi/fd0c0000\.ahci/by-name/super		u:object_r:super_block_device:s0
+/dev/block/platform/axi/fd0c0000\.ahci/by-name/metadata	u:object_r:metadata_block_device:s0
+/dev/block/platform/axi/fd0c0000\.ahci/by-name/userdata	u:object_r:userdata_block_device:s0
+/dev/block/platform/axi/fd0c0000\.ahci/by-name/misc		u:object_r:misc_block_device:s0
+/dev/block/platform/axi/fd0c0000\.ahci/by-name/boot_[ab]	u:object_r:boot_block_device:s0
+/dev/block/platform/axi/fd0c0000\.ahci/by-name/vendor_boot_[ab]	u:object_r:boot_block_device:s0
+# Boot disk by partition UUID (U-Boot passes androidboot.boot_part_uuid = the SSD's misc partition, init strict mode;
+# the SD card's old Android partitions have the same names): init then links /dev/block/scsi/<path>/by-name, not the
+# platform path above, so the partitions are labeled through the generic /dev/block/by-name links (only the boot
+# disk gets those)
+/dev/block/by-name/super		u:object_r:super_block_device:s0
+/dev/block/by-name/metadata		u:object_r:metadata_block_device:s0
+/dev/block/by-name/userdata		u:object_r:userdata_block_device:s0
+/dev/block/by-name/misc			u:object_r:misc_block_device:s0
+/dev/block/by-name/boot_[ab]		u:object_r:boot_block_device:s0
+/dev/block/by-name/vendor_boot_[ab]	u:object_r:boot_block_device:s0
+
+# DRM: zynqmp-dpsub (display) and lima (Mali-400) cards, renderD128 = lima. Card numbers follow probe order: on ACK
+# 6.18 lima is card0 and DPSUB card1 (DPSUB waits for the dp-connector bridge), on linux-xlnx it was the other way
+/dev/dri				u:object_r:dri_device:s0
+/dev/dri/card[0-9]+			u:object_r:graphics_device:s0
+/dev/dri/renderD128			u:object_r:gpu_device:s0
+
+# drm_hwcomposer as a plain vendor service (shared/graphics/drm_hwcomposer/device.mk)
+/vendor/bin/hw/android\.hardware\.composer\.hwc3-service\.drm	u:object_r:hal_graphics_composer_default_exec:s0
+
+# PS UART console
+/dev/ttyPS[0-9]				u:object_r:console_device:s0
+
+/vendor/bin/suspend_blocker		u:object_r:suspend_blocker_exec:s0
+/vendor/lib(64)?/libdrm\.so		u:object_r:same_process_hal_file:s0
+
+# Vendor libraries that the same-process HALs (mapper.minigbm_gd, libminigbm_gralloc_gd, gbm, Mesa EGL/GLES,
+# libdrm) pull into zygote, surfaceflinger, apps (NEEDED closure inside /vendor/lib64; no VNDK since Android 15, so
+# libc++/libcutils/... come from /vendor too). As vendor_file they were denied execute/map (2026-12-10 boot log).
+/vendor/lib(64)?/libui\.so					u:object_r:same_process_hal_file:s0
+/vendor/lib(64)?/libgralloctypes\.so				u:object_r:same_process_hal_file:s0
+/vendor/lib(64)?/libaconfig_storage_read_api_cc\.so		u:object_r:same_process_hal_file:s0
+/vendor/lib(64)?/libhardware\.so				u:object_r:same_process_hal_file:s0
+/vendor/lib(64)?/libhidlbase\.so				u:object_r:same_process_hal_file:s0
+/vendor/lib(64)?/libcutils\.so					u:object_r:same_process_hal_file:s0
+/vendor/lib(64)?/libutils\.so					u:object_r:same_process_hal_file:s0
+/vendor/lib(64)?/libbase\.so					u:object_r:same_process_hal_file:s0
+/vendor/lib(64)?/libc\+\+\.so					u:object_r:same_process_hal_file:s0
+/vendor/lib(64)?/libz\.so					u:object_r:same_process_hal_file:s0
+/vendor/lib(64)?/android\.hardware\.common-V2-ndk\.so		u:object_r:same_process_hal_file:s0
+/vendor/lib(64)?/android\.hardware\.graphics\.common-V7-ndk\.so	u:object_r:same_process_hal_file:s0
+/vendor/lib(64)?/android\.hardware\.graphics\.common@1\.[0-2]\.so	u:object_r:same_process_hal_file:s0
+/vendor/lib(64)?/android\.hardware\.graphics\.allocator-V2-ndk\.so	u:object_r:same_process_hal_file:s0
+/vendor/lib(64)?/android\.hardware\.graphics\.allocator@[2-4]\.0\.so	u:object_r:same_process_hal_file:s0
+/vendor/lib(64)?/android\.hardware\.graphics\.mapper@[2-4]\.[01]\.so	u:object_r:same_process_hal_file:s0
+# sw_sync timelines (kernel/patches/0021) for drm_hwcomposer's asynchronous present
+/dev/sw_sync						u:object_r:sw_sync_device:s0

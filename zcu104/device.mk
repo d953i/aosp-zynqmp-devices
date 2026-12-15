@@ -1,0 +1,58 @@
+#
+# AMD ZCU104 (XCZU7EV) device configuration (dragonboard db845c/device.mk layout).
+#
+
+# PS DDR 2 GB (the 16 GB SODIMM is PL memory)
+$(call inherit-product, frameworks/native/build/phone-xhdpi-2048-dalvik-heap.mk)
+
+# Board blobs: kernel (vendor/amd/zcu104)
+$(call inherit-product, vendor/amd/zcu104/zcu104-vendor.mk)
+
+# USB0 (DWC3) is a host-only port on the ZCU104 (no OTG/device mode; dr_mode "host" in zynqmp-zcu104-revC.dts:
+# keyboard, mouse, webcams), so no ADB gadget: adb over Ethernet only (tcp 5555), as the KV260.
+# The old gadget setup (init.common.usb.rc) had no UDC to bind, and init + adbd retried every ~1 s forever
+# ("couldn't find an available UDC", "bcdVersion must be 0x0100", "timed out while waiting for FUNCTIONFS_BIND").
+#PRODUCT_COPY_FILES += \
+#    device/amd/common/init.common.usb.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/init.zcu104.usb.rc \
+#    frameworks/native/data/etc/android.hardware.usb.accessory.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.usb.accessory.xml
+
+# VCU H.264/HEVC encoder firmware (Allegro v2019.2, vendor/amd/common/firmware/vcu), used when the PL design has the
+# VCU (ZCU104_PL=zcu104_vcu, scripts/zcu104_pl.conf). The built-in allegro-dvt driver asks for it at probe, before
+# /vendor is mounted: vendor ramdisk /lib/firmware, and /vendor/firmware for later requests. 140 KB.
+PRODUCT_COPY_FILES += \
+    vendor/amd/common/firmware/vcu/al5e.fw:$(TARGET_COPY_OUT_VENDOR_RAMDISK)/lib/firmware/al5e.fw \
+    vendor/amd/common/firmware/vcu/al5e_b.fw:$(TARGET_COPY_OUT_VENDOR_RAMDISK)/lib/firmware/al5e_b.fw \
+    vendor/amd/common/firmware/vcu/al5e.fw:$(TARGET_COPY_OUT_VENDOR)/firmware/al5e.fw \
+    vendor/amd/common/firmware/vcu/al5e_b.fw:$(TARGET_COPY_OUT_VENDOR)/firmware/al5e_b.fw
+# VCU decoder firmware (AMD vcu-firmware 2025.2) for the built-in al5d driver (zcu104_vcu dts): it loads it at
+# probe as well, so vendor ramdisk + /vendor/firmware like the encoder's. 60 KB.
+PRODUCT_COPY_FILES += \
+    vendor/amd/common/firmware/vcu/al5d.fw:$(TARGET_COPY_OUT_VENDOR_RAMDISK)/lib/firmware/al5d.fw \
+    vendor/amd/common/firmware/vcu/al5d_b.fw:$(TARGET_COPY_OUT_VENDOR_RAMDISK)/lib/firmware/al5d_b.fw \
+    vendor/amd/common/firmware/vcu/al5d.fw:$(TARGET_COPY_OUT_VENDOR)/firmware/al5d.fw \
+    vendor/amd/common/firmware/vcu/al5d_b.fw:$(TARGET_COPY_OUT_VENDOR)/firmware/al5d_b.fw
+
+# R5 cores (RPU) as remoteproc + rpmsg: firmware, the vendor.amd.hardware.rpu HAL and rpu_tool
+$(call inherit-product, device/amd/common/shared/rpu/device.mk)
+
+# PL design of the build (ZCU104_PL in zcu104_pl.conf, written by a17_4_kernel.sh): with the VCU, the Codec2 V4L2
+# service so MediaCodec (scrcpy, screen recording, camera apps) gets the hardware H.264 encoder
+-include vendor/amd/zcu104/kernel/pl.mk
+# zcu104_vcu: VCU + rgba2nv12 + 8-plane compositor on a stock ZCU104
+ifneq ($(filter zcu104_vcu,$(AMD_ZCU104_PL)),)
+$(call inherit-product, device/amd/common/shared/media/codec2_v4l2/device.mk)
+endif
+
+# Display: the DPSUB (no PL) or the PL display compositor (ZCU104_PL=zcu104_vcu, hdl/pl_compositor:
+# DRM device "pl-compositor" with hardware planes, the DPSUB only its DisplayPort bridge), picked at run time:
+# gralloc takes the first of its kms_driver list that exists (minigbm_gd/device.mk), drm_hwcomposer the card with
+# a connector. Neither scales: drm_hwcomposer leaves layers that need scaling to the GPU (without this a scaled
+# layer fails the whole plane test).
+PRODUCT_VENDOR_PROPERTIES += \
+    vendor.hwc.drm.scale_with_gpu=1
+
+PRODUCT_VENDOR_PROPERTIES += ro.soc.manufacturer=AMD
+PRODUCT_VENDOR_PROPERTIES += ro.soc.model=XCZU7EV
+
+TARGET_HARDWARE := zcu104
+include device/amd/common/device-common.mk

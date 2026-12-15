@@ -1,0 +1,4 @@
+# Codec2 V4L2 service (VCU encoder): the vendor Codec2 HAL domain mediacodec (hal_codec2_server)
+/vendor/bin/hw/android\.hardware\.media\.c2-service-v4l2	u:object_r:mediacodec_exec:s0
+# PL RGBA -> NV12 engine (rgba2nv12.te)
+/dev/rgba2nv12	u:object_r:rgba2nv12_device:s0

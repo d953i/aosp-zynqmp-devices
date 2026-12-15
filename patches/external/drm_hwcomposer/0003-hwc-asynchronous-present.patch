@@ -1,0 +1,407 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] hwc: asynchronous present (vendor.hwc.drm.async_present)
+
+KMS takes one non-blocking commit per CRTC at a time, so PresentStagedComposition() waited for the previous
+frame's flip before committing: on the AMD ZynqMP ZCU104 (Mali-400, all layers client-composed) ~6 ms of
+SurfaceFlinger's main thread per frame whenever the previous GPU composition finished late, leaving it at
+16.3 ms per frame against a 16.7 ms vsync. With vendor.hwc.drm.async_present=1 plain frame updates go to a
+commit thread (hwc/AsyncPresent: wait for the prior flip, commit, wait for this flip) and present returns a
+sw_sync fence (/dev/sw_sync, kernel patch) that the thread signals once the frame is on screen: the same
+present/release fence semantics, at most 2 frames queued. Mode, power, writeback and HDCP commits drain the
+queue and stay synchronous; atomic test and real commits are serialized (one mutex in DrmAtomicCommitSink).
+
+---
+--- a/Android.bp
++++ b/Android.bp
+@@ -137,6 +137,7 @@
+         "early_animation/EarlyBootAnimation.cpp",
+ 
+         "hwc/HwcBufferCache.cpp",
++        "hwc/AsyncPresent.cpp",
+         "hwc/HwcDisplay.cpp",
+         "hwc/HwcDisplayConfigs.cpp",
+         "hwc/HwcLayer.cpp",
+--- a/drm/DrmAtomicCommitSink.cpp
++++ b/drm/DrmAtomicCommitSink.cpp
+@@ -31,6 +31,7 @@
+ #include <cstdlib>
+ #include <map>
+ #include <memory>
++#include <mutex>
+ #include <utility>
+ #include <vector>
+ 
+@@ -46,6 +47,9 @@
+ namespace android::drm_hwcomposer {
+ namespace {
+ 
++/* One atomic request build + commit at a time (AsyncPresent: frame commits on their own thread) */
++std::mutex commit_mutex;
++
+ CommitStatus CommitFrame(
+     const std::vector<std::pair<AtomicStateManager *, AtomicCommitArgs>> &args,
+     bool test_only,
+@@ -213,6 +217,7 @@
+     const {
+   std::vector<std::pair<AtomicStateManager *, AtomicCommitResult>>
+       unused_result;
++  const std::lock_guard lock(commit_mutex);
+   return CommitFrame(args, /*test_only =*/true, unused_result);
+ }
+ 
+@@ -221,6 +226,7 @@
+     const std::vector<std::pair<AtomicStateManager *, AtomicCommitArgs>>
+         &args) {
+   std::vector<std::pair<AtomicStateManager *, AtomicCommitResult>> results;
++  const std::lock_guard lock(commit_mutex);
+   auto commit_status = CommitFrame(args, /*test_only =*/false, results);
+   if (!commit_status.success) {
+     CleanUpFailedRequest(args);
+--- a/hwc/AsyncPresent.cpp
++++ b/hwc/AsyncPresent.cpp
+@@ -0,0 +1,143 @@
++/*
++ * Copyright (C) 2026 The Android Open Source Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++#define ATRACE_TAG ATRACE_TAG_GRAPHICS
++
++#include "hwc/AsyncPresent.h"
++
++#include <fcntl.h>
++#include <linux/types.h>
++#include <sys/ioctl.h>
++#include <unistd.h>
++
++#include <cerrno>
++#include <cstdio>
++#include <cstring>
++
++#include <cutils/properties.h>
++#include <utils/Trace.h>
++
++#include "utils/log.h"
++
++namespace android::drm_hwcomposer {
++namespace {
++
++/* drivers/dma-buf/sw_sync.c (not in the uapi headers) */
++struct sw_sync_create_fence_data {
++  __u32 value;
++  char name[32];
++  __s32 fence;
++};
++constexpr char kSwSyncMagic = 'W';
++// NOLINTBEGIN(cppcoreguidelines-macro-usage)
++#define HWC_SW_SYNC_IOC_CREATE_FENCE \
++  _IOWR(kSwSyncMagic, 0, struct sw_sync_create_fence_data)
++#define HWC_SW_SYNC_IOC_INC _IOW(kSwSyncMagic, 1, __u32)
++// NOLINTEND(cppcoreguidelines-macro-usage)
++
++}  // namespace
++
++auto AsyncPresent::Create() -> std::unique_ptr<AsyncPresent> {
++  if (!property_get_bool("vendor.hwc.drm.async_present", false)) {
++    return nullptr;
++  }
++  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
++  const int fd = open("/dev/sw_sync", O_RDWR | O_CLOEXEC);
++  if (fd < 0) {
++    ALOGW("async present: /dev/sw_sync: %s, presenting synchronously",
++          strerror(errno));
++    return nullptr;
++  }
++  ALOGI("async present on");
++  return std::unique_ptr<AsyncPresent>(new AsyncPresent(fd));
++}
++
++AsyncPresent::AsyncPresent(int timeline_fd)
++    : timeline_fd_(timeline_fd), thread_(&AsyncPresent::ThreadFn, this) {
++}
++
++AsyncPresent::~AsyncPresent() {
++  {
++    const std::lock_guard lock(mutex_);
++    exit_ = true;
++  }
++  cv_.notify_all();
++  thread_.join();
++  close(timeline_fd_);
++}
++
++auto AsyncPresent::Queue(std::function<void()> job) -> SharedFd {
++  std::unique_lock lk(mutex_);
++  if (jobs_.size() + (running_ ? 1 : 0) >= kMaxPending) {
++    ATRACE_NAME("AsyncPresentQueueFull");
++    cv_.wait(lk, [this] {
++      return jobs_.size() + (running_ ? 1 : 0) < kMaxPending;
++    });
++  }
++  sw_sync_create_fence_data data{};
++  data.value = fences_ + 1;
++  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
++  snprintf(data.name, sizeof(data.name), "hwc-present-%u", data.value);
++  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
++  if (ioctl(timeline_fd_, HWC_SW_SYNC_IOC_CREATE_FENCE, &data) != 0) {
++    ALOGE("async present: sw_sync fence: %s", strerror(errno));
++    return nullptr;
++  }
++  fences_++;
++  jobs_.emplace_back(std::move(job));
++  lk.unlock();
++  cv_.notify_all();
++  return MakeSharedFd(data.fence);
++}
++
++void AsyncPresent::Drain() {
++  std::unique_lock lk(mutex_);
++  if (jobs_.empty() && !running_) {
++    return;
++  }
++  ATRACE_NAME("AsyncPresentDrain");
++  cv_.wait(lk, [this] { return jobs_.empty() && !running_; });
++}
++
++void AsyncPresent::ThreadFn() {
++  for (;;) {
++    std::function<void()> job;
++    {
++      std::unique_lock lk(mutex_);
++      cv_.wait(lk, [this] { return exit_ || !jobs_.empty(); });
++      if (jobs_.empty()) {
++        break; /* exit, after the queued frames */
++      }
++      job = std::move(jobs_.front());
++      jobs_.pop_front();
++      running_ = true;
++    }
++    job();
++    /* timeline + 1: the fence of this job signals (failed commits too: the frame is dropped) */
++    __u32 one = 1;
++    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
++    if (ioctl(timeline_fd_, HWC_SW_SYNC_IOC_INC, &one) != 0) {
++      ALOGE("async present: sw_sync inc: %s", strerror(errno));
++    }
++    {
++      const std::lock_guard lock(mutex_);
++      running_ = false;
++    }
++    cv_.notify_all();
++  }
++}
++
++}  // namespace android::drm_hwcomposer
+--- a/hwc/AsyncPresent.h
++++ b/hwc/AsyncPresent.h
+@@ -0,0 +1,73 @@
++/*
++ * Copyright (C) 2026 The Android Open Source Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++#pragma once
++
++#include <condition_variable>
++#include <cstddef>
++#include <cstdint>
++#include <deque>
++#include <functional>
++#include <memory>
++#include <mutex>
++#include <thread>
++
++#include "utils/fd.h"
++
++namespace android::drm_hwcomposer {
++
++/*
++ * Present without blocking the caller (AMD ZynqMP ZCU104, AOSP17). KMS takes one non-blocking commit per CRTC at a
++ * time, so PresentStagedComposition() waited in WaitLastFrame() for the previous frame's flip: ~6 ms of
++ * SurfaceFlinger's main thread per frame when the GPU composition finished late. Here a commit thread runs the
++ * frame commits in order (wait for the prior flip, commit, wait for this flip) and the caller gets a sw_sync fence
++ * (/dev/sw_sync timeline) that the thread signals once the frame is on screen, as the present/release fence.
++ * At most kMaxPending frames are queued; a full queue blocks the caller as before.
++ * vendor.hwc.drm.async_present=1 turns it on (needs /dev/sw_sync).
++ */
++class AsyncPresent {
++ public:
++  static auto Create() -> std::unique_ptr<AsyncPresent>;
++  ~AsyncPresent();
++  AsyncPresent(const AsyncPresent &) = delete;
++  AsyncPresent &operator=(const AsyncPresent &) = delete;
++
++  /* Queues |job| for the commit thread. Returns the fence the thread signals after |job| returned, or nullptr
++   * (fence creation failed: |job| was not queued, the caller commits itself). */
++  auto Queue(std::function<void()> job) -> SharedFd;
++  /* Returns once every queued job ran. */
++  void Drain();
++  auto OnCommitThread() const -> bool {
++    return std::this_thread::get_id() == thread_.get_id();
++  }
++
++ private:
++  explicit AsyncPresent(int timeline_fd);
++  void ThreadFn();
++
++  static constexpr size_t kMaxPending = 2;
++
++  int timeline_fd_;
++  uint32_t fences_ = 0;
++  std::mutex mutex_;
++  std::condition_variable cv_;
++  std::deque<std::function<void()>> jobs_;
++  bool running_ = false;
++  bool exit_ = false;
++  std::thread thread_;
++};
++
++}  // namespace android::drm_hwcomposer
+--- a/hwc/HwcDisplay.cpp
++++ b/hwc/HwcDisplay.cpp
+@@ -25,6 +25,7 @@
+ #include <ui/ColorSpace.h>
+ #include <ui/GraphicTypes.h>
+ #include <utils/Trace.h>
++#include <sync/sync.h>
+ #include <xf86drmMode.h>
+ 
+ #include <algorithm>
+@@ -490,15 +491,27 @@
+   // slower display. WaitLastFrame() should be called before
+   // WaitForPresenttime(), otherwise  can lead to a situation where hwc sleeps
+   // for up to 1.25 vsync period and blocks viable presents in SurfaceFlinger.
+-  GetPipe().atomic_state_manager->WaitLastFrame();
++  if (!async_present_checked_) {
++    async_present_checked_ = true;
++    if (!is_virtual_) {
++      async_present_ = AsyncPresent::Create();
++    }
++  }
++  if (async_present_) {
++    // The commit thread waits for the prior frame and the desired present
++    // time (CommitStagedComposition), not this binder thread.
++    async_desired_present_time_ = desired_present_time;
++  } else {
++    GetPipe().atomic_state_manager->WaitLastFrame();
+ 
+-  uint32_t vperiod_ns = GetCurrentVsyncPeriodNs();
+-  if (desired_present_time && vperiod_ns != 0) {
+-    // DRM atomic uAPI does not support specifying that a commit should be
+-    // applied to some future vsync. Until such uAPI is available, sleep in
+-    // userspace until the next expected vsync time is consistent with the
+-    // desired present time.
+-    WaitForPresentTime(desired_present_time.value(), vperiod_ns);
++    uint32_t vperiod_ns = GetCurrentVsyncPeriodNs();
++    if (desired_present_time && vperiod_ns != 0) {
++      // DRM atomic uAPI does not support specifying that a commit should be
++      // applied to some future vsync. Until such uAPI is available, sleep in
++      // userspace until the next expected vsync time is consistent with the
++      // desired present time.
++      WaitForPresentTime(desired_present_time.value(), vperiod_ns);
++    }
+   }
+ 
+   // Check if validation was performed and update related stats. Otherwise
+@@ -1281,8 +1294,19 @@
+   return args;
+ }
+ 
++auto HwcDisplay::IsAsyncFrame(const AtomicCommitArgs &a_args) -> bool {
++  /* plain frame updates only: mode, power, writeback and HDCP commits stay synchronous (after the queue drained) */
++  return a_args.composition && !a_args.blocking && !a_args.teardown &&
++         !a_args.display_mode && !a_args.power_mode && !a_args.writeback_fb &&
++         !a_args.hdcp_content_type && !a_args.content_protection;
++}
++
+ CommitStatusOr<AtomicCommitResult> HwcDisplay::ExecuteAtomicCommit(
+     AtomicCommitArgs &a_args) const {
++  if (async_present_ && !async_present_->OnCommitThread()) {
++    /* other commits after the queued frames, in order */
++    async_present_->Drain();
++  }
+   const int64_t commit_start_time = ResourceManager::GetTimeMonotonicNs();
+   const auto status_or_result = GetPipe()
+                                     .device->GetAtomicCommitSink()
+@@ -1584,6 +1608,35 @@
+     return CommitStatus::InternalFailure();
+   }
+ 
++  if (async_present_ && IsAsyncFrame(*a_args)) {
++    const auto desired = async_desired_present_time_;
++    const uint32_t vperiod_ns = GetCurrentVsyncPeriodNs();
++    auto fence = async_present_->Queue(
++        [this, args = *a_args, desired, vperiod_ns]() mutable {
++          ATRACE_NAME("AsyncPresentCommit");
++          GetPipe().atomic_state_manager->WaitLastFrame();
++          if (desired && vperiod_ns != 0) {
++            WaitForPresentTime(desired.value(), vperiod_ns);
++          }
++          const auto status_or = ExecuteAtomicCommit(args);
++          const auto &res = status_or.GetValue();
++          if (!res.has_value()) {
++            ALOGE("Async commit of the frame composition failed with err=%d",
++                  status_or.GetStatus().error_code);
++            return;
++          }
++          if (res->present_fence) {
++            ATRACE_NAME("AsyncPresentWaitFlip");
++            constexpr int kTimeoutMs = 500;
++            sync_wait(*res->present_fence, kTimeoutMs);
++          }
++        });
++    if (fence) {
++      out_present_fence = fence;
++      return CommitStatus::Success();
++    }
++  }
++
+   const auto status_or_result = ExecuteAtomicCommit(*a_args);
+   const auto &result = status_or_result.GetValue();
+   if (!result.has_value()) {
+--- a/hwc/HwcDisplay.h
++++ b/hwc/HwcDisplay.h
+@@ -34,6 +34,7 @@
+ #include "compositor/PresentedCompositionCache.h"
+ #include "drm/DrmDisplayPipeline.h"
+ #include "drm/drm_mode.h"
++#include "hwc/AsyncPresent.h"
+ #include "hwc/HwcDisplayConfigs.h"
+ #include "hwc/HwcLayer.h"
+ #include "utils/BacklightController.h"
+@@ -490,6 +491,13 @@
+   std::unique_ptr<BacklightController> backlight_controller_;
+ 
+   PresentedCompositionCache last_presented_composition_;
++
++  /* Asynchronous present (AsyncPresent.h, vendor.hwc.drm.async_present): the last members, so the commit thread
++   * finishes the queued frames before the rest of the display goes away */
++  static auto IsAsyncFrame(const AtomicCommitArgs &a_args) -> bool;
++  bool async_present_checked_ = false;
++  std::optional<int64_t> async_desired_present_time_;
++  std::unique_ptr<AsyncPresent> async_present_;
+ };
+ 
+ }  // namespace android::drm_hwcomposer

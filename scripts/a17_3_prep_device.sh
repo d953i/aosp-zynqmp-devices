@@ -1,0 +1,74 @@
+#!/bin/bash
+# Prepare the AOSP 17 tree for the AMD ZynqMP targets (after repo sync; this repo is the tree's device/amd):
+#   device/amd/vendor/amd -> vendor/amd   our board files (kernel/dtb hookup, VCU firmware, .find-ignore markers) next
+#                                         to the manifest's projects there (kernel, bootloader, external/)
+# and the GloDroid graphics stack (Mesa lima via aospext, minigbm with the gbm_mesa backend):
+#   - GloDroid PinePhone patches (Android 15, Mali-400 MP2) on vendor/amd/external/minigbm (git am)
+#     and external/mesa3d (git apply), from vendor/amd/external/glodroid-pinephone (synced, pinned)
+#   - device/amd/patches/<project path>/*.patch of our own (git apply)
+# Safe to run again: the patched projects are reset to their manifest revision and patched again each time.
+# Usage: device/amd/scripts/a17_3_prep_device.sh [AOSP tree, default the tree this script is in]
+
+SRC=$(cd $(dirname $0); pwd)
+TOP=$(cd $SRC/..; pwd)
+AOSP=${1:-${AOSP:-$(cd $TOP/../..; pwd)}}
+[ -f $AOSP/build/envsetup.sh ] || { echo "not an AOSP tree: $AOSP (repo init + repo sync first)"; exit 1; }
+GD_PP=$AOSP/vendor/amd/external/glodroid-pinephone
+for d in $GD_PP vendor/amd/external/aospext vendor/amd/external/minigbm vendor/amd/kernel_common \
+         vendor/amd/kernel_prebuilts/rust-toolchain vendor/amd/kernel_prebuilts/clang-tools vendor/amd/kernel_prebuilts/build-tools \
+         vendor/amd/bootloader/u-boot-xlnx vendor/amd/bootloader/arm-trusted-firmware vendor/amd/bootloader/embeddedsw; do
+    case $d in /*) ;; *) d=$AOSP/$d ;; esac
+    [ -d $d ] || { echo "missing $d: repo sync first (zynqmp-android17-qpr2 manifest)"; exit 1; }
+done
+GIT_ID="-c user.name=a17_prep_device -c user.email=a17_prep_device@localhost"
+
+# Host tools aospext needs for Mesa 25.3: meson >= 1.4 (Ubuntu 24.04 has 1.3.2), ninja (meson's backend; AOSP's
+# prebuilt ninja is not in PATH), python3 mako: the venv from a17_1_host_setup.sh (a17_6_build.sh puts it in PATH).
+export PATH=$AOSP/.venv/bin:$PATH
+python3 -c "import mako" 2>/dev/null || { echo "missing python3 mako: a17_1_host_setup.sh"; exit 1; }
+MV=$(meson --version 2>/dev/null)
+if [ -z "$MV" ] || [ "$(printf '%s\n' 1.4.0 "$MV" | sort -V | head -1)" != "1.4.0" ]; then
+    echo "need meson >= 1.4 (have '${MV:-none}'): a17_1_host_setup.sh"
+    exit 1
+fi
+command -v ninja > /dev/null || { echo "need ninja: a17_1_host_setup.sh"; exit 1; }
+
+# vendor/amd also holds synced projects and generated files (kernel Image, BOOT.BIN): only copy ours over it
+mkdir -p $AOSP/vendor/amd
+cp -rf $TOP/vendor/amd/. $AOSP/vendor/amd/
+
+# Patched projects start clean on every run: back to the revision repo synced them to ($REPO_LREV, the manifest
+# revision), local commits and changes and untracked files dropped, then every patch applied again. So a changed or
+# new patch is picked up, and a rerun never meets half-applied state.
+MG=vendor/amd/external/minigbm
+OURS=$(cd $TOP/patches 2>/dev/null && find . -name "*.patch" -printf "%h\n" | sort -u | sed "s|^\./||")
+REPO=$(command -v repo || echo $HOME/bin/repo)
+# Each project once: our patches/ may name minigbm or mesa3d too, and repo forall runs projects in parallel, so a
+# project listed twice would race two resets on one repo
+RESET=$(printf '%s\n' $MG external/mesa3d $OURS | sort -u)
+echo "reset to the manifest revision:" $RESET
+(cd $AOSP && $REPO forall $RESET -c 'git reset -q --hard $REPO_LREV && git clean -qfd') || { echo "reset failed"; exit 1; }
+
+# minigbm: GloDroid series via git am (adds meson.build, gbm_mesa + dmabuf_heap backends,
+# vendor.gralloc.minigbm.backend property)
+echo "minigbm: GloDroid series ($(ls $GD_PP/patches-aosp/glodroid/vendor/minigbm/*.patch | wc -l) patches)"
+git -C $AOSP/$MG $GIT_ID am -q $GD_PP/patches-aosp/glodroid/vendor/minigbm/*.patch || { git -C $AOSP/$MG am --abort; exit 1; }
+
+# Mesa (AOSP 17 external/mesa3d, 25.3): GloDroid lima/EGL patches + our own patches/<project>/
+apply_patch() {   # <project dir> <patch>
+    echo "${1#$AOSP/}: $(basename $2)"
+    git -C $1 apply $2 || { echo "patch failed: $2"; exit 1; }
+}
+# Not GloDroid 0002 "lima: Disable tiling for all buffers (even non-shared)": it makes every lima texture and render
+# target linear (its own TODO: keep non-shared buffers tiled); Mali-400 samples tiled textures much faster. Upstream
+# lima again: non-shared resources tiled, shared/scanout linear. A/B at runtime without a build:
+# setprop debug.mesa.lima.debug notiling (apps started afterwards get linear buffers again).
+for p in $GD_PP/patches-aosp/glodroid/vendor/mesa3d/*.patch; do
+    case $(basename $p) in 0002-lima-Disable-tiling-for-all-buffers*) echo "skipped: $(basename $p)"; continue ;; esac
+    apply_patch $AOSP/external/mesa3d $p
+done
+for proj in $OURS; do
+    for p in $TOP/patches/$proj/*.patch; do apply_patch $AOSP/$proj $p; done
+done
+
+echo "vendor/amd and the patched projects ready in $AOSP; next: a17_4_kernel.sh"

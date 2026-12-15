@@ -1,0 +1,12 @@
+gpu_access(mediacodec)
+
+# Vendor Codec2 services (V4L2 VCU encoder, device/amd/common/shared/media/codec2_v4l2) allocate and map gralloc
+# buffers in-process through the GloDroid minigbm mapper (2026-12-11 first scrcpy encode: "Failed to fetch graphic
+# block"): it reads its backend property, and gbm_mesa maps scanout-type buffers (video encoder usage = contiguous
+# CMA, from the display card) through the DRM display card (card1, graphics_device). The allocator's memfd reserved
+# regions: graphics_buffers.te.
+get_prop(mediacodec, vendor_gralloc_prop)
+# Mesa (gbm_mesa in the Codec2 service) also reads optional plain "mesa.*" properties (default_prop, not set here;
+# a vendor label for mesa. is refused by the build's namespace check): no audit noise (boot 2026-12-12)
+dontaudit mediacodec default_prop:file { getattr map open read };
+allow mediacodec graphics_device:chr_file { getattr ioctl map open read write };

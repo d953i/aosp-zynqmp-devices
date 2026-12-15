@@ -1,0 +1,7 @@
+gpu_access(hal_graphics_allocator_default)
+
+# gbm_mesa backend: buffers come from the display (DPSUB) and GPU DRM cards (2026-12-10 boot log: card0/card1 ioctl)
+allow hal_graphics_allocator_default graphics_device:chr_file { getattr ioctl map open read write };
+
+# Mesa (gbm_mesa) reads optional "mesa.*" properties, which have no label (default_prop); not set on these boards
+dontaudit hal_graphics_allocator_default default_prop:file { getattr map open read };

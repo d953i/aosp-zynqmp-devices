@@ -1,0 +1,88 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] lima: drawjob debug option, shader-db lines to logcat
+
+Profiling aid for the ZCU104 (Mali-400 MP2): every SystemUI frame costs ~104 ms of PP time at 1280x720 whatever it
+draws, the launcher's similar frames 2-30 ms. LIMA_DEBUG=drawjob (Android: setprop debug.mesa.lima.debug drawjob,
+then restart the app) submits one job per draw and logs each draw (fragment shader size, vertex count, scissor
+area, blend), so a gpu_scheduler ftrace shows which draw costs the time. shaderdb also logs via mesa_logi (stderr
+is discarded on Android). Off unless the debug flag is set.
+
+---
+--- a/src/gallium/drivers/lima/lima_screen.h	2026-12-12 14:17:17.804328757 -0500
++++ b/src/gallium/drivers/lima/lima_screen.h	2026-12-12 14:17:17.804470660 -0500
+@@ -46,6 +46,7 @@
+ #define LIMA_DEBUG_PRECOMPILE     (1 << 9)
+ #define LIMA_DEBUG_DISK_CACHE     (1 << 10)
+ #define LIMA_DEBUG_NO_BLIT        (1 << 11)
++#define LIMA_DEBUG_DRAW_JOB       (1 << 12)
+ 
+ extern uint32_t lima_debug;
+ extern int lima_ctx_num_plb;
+--- a/src/gallium/drivers/lima/lima_screen.c	2026-12-12 14:17:17.806361392 -0500
++++ b/src/gallium/drivers/lima/lima_screen.c	2026-12-12 14:17:17.806436642 -0500
+@@ -500,6 +500,8 @@
+           "print debug info for shader disk cache" },
+         { "noblit", LIMA_DEBUG_NO_BLIT,
+           "use generic u_blitter instead of lima-specific" },
++        { "drawjob", LIMA_DEBUG_DRAW_JOB,
++          "one GPU job per draw and a log line per draw (per-draw GPU time in a drm_sched trace)" },
+         DEBUG_NAMED_VALUE_END
+ };
+ 
+--- a/src/gallium/drivers/lima/lima_draw.c	2026-12-12 14:17:17.807550942 -0500
++++ b/src/gallium/drivers/lima/lima_draw.c	2026-12-12 14:17:17.807632044 -0500
+@@ -35,6 +35,7 @@
+ #include "util/u_prim.h"
+ #include "util/u_vbuf.h"
+ #include "util/hash_table.h"
++#include "util/log.h"
+ 
+ #include "lima_context.h"
+ #include "lima_pack.h"
+@@ -1216,9 +1217,22 @@
+       lima_draw_vbo_count(pctx, info, &draws[0]);
+ 
+    job->draws++;
++   /* LIMA_DEBUG=drawjob (Android: debug.mesa.lima.debug=drawjob): every draw its own job, so a drm_sched
++    * trace times each draw's PP work; the n-th log line of a context is its n-th PP job. Each split job
++    * also reloads the tiles it does not clear: a constant overhead per job. */
++   if (lima_debug & LIMA_DEBUG_DRAW_JOB) {
++      static unsigned seq;
++      const struct pipe_scissor_state *s = &ctx->clipped_scissor;
++      mesa_logi("lima drawjob %u: fs %d B stack %d discard %d verts %u area %dx%d+%d+%d blend %d fb %ux%u",
++                seq++, ctx->fs->state.shader_size, ctx->fs->state.stack_size,
++                ctx->fs->state.uses_discard, draws[0].count,
++                s->maxx - s->minx, s->maxy - s->miny, s->minx, s->miny,
++                ctx->blend ? ctx->blend->base.rt[0].blend_enable : -1,
++                ctx->framebuffer.base.width, ctx->framebuffer.base.height);
++   }
+    /* Flush job if we hit the limit of draws per job otherwise we may
+     * hit tile heap size limit */
+-   if (job->draws > MAX_DRAWS_PER_JOB) {
++   if (job->draws > MAX_DRAWS_PER_JOB || (lima_debug & LIMA_DEBUG_DRAW_JOB)) {
+       unsigned resolve = job->resolve;
+       lima_do_job(job);
+       /* Subsequent job will need to resolve the same buffers */
+--- a/src/gallium/drivers/lima/ir/pp/nir.c	2026-12-12 14:17:17.808872846 -0500
++++ b/src/gallium/drivers/lima/ir/pp/nir.c	2026-12-12 14:17:17.808965644 -0500
+@@ -26,6 +26,7 @@
+ 
+ #include "util/hash_table.h"
+ #include "util/ralloc.h"
++#include "util/log.h"
+ #include "util/bitscan.h"
+ #include "compiler/nir/nir.h"
+ #include "pipe/p_state.h"
+@@ -971,8 +972,11 @@
+                                comp->num_fills);
+    assert(ret >= 0);
+ 
+-   if (lima_debug & LIMA_DEBUG_SHADERDB)
++   if (lima_debug & LIMA_DEBUG_SHADERDB) {
+       fprintf(stderr, "SHADER-DB: %s\n", shaderdb);
++      /* stderr goes nowhere on Android: logcat too */
++      mesa_logi("SHADER-DB: %s", shaderdb);
++   }
+ 
+    util_debug_message(debug, SHADER_INFO, "%s", shaderdb);
+    free(shaderdb);

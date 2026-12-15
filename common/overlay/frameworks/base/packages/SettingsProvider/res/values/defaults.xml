@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <integer name="def_screen_off_timeout">-1</integer>
+    <bool name="def_lockscreen_disabled">true</bool>
+    <bool name="def_stay_on_while_plugged_in">true</bool>
+    <!-- Window and activity transitions at half length (user 2026-12-12): the Mali-400 renders the full-screen
+         frames of a transition slowly, so shorter transitions show fewer of them. Applied when the settings
+         database is created (new /data); Settings > Developer options changes them. There is no default for the
+         animator duration scale. -->
+    <fraction name="def_window_animation_scale">50%</fraction>
+    <fraction name="def_window_transition_scale">50%</fraction>
+</resources>

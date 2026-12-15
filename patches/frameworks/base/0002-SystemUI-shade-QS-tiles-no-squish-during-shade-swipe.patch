@@ -1,0 +1,51 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] SystemUI: shade: QS tiles at full height during the shade swipe
+
+The shade scene forwarded the transition's animated TilesSquishiness to the tiles on every frame
+(snapshotFlow -> TileSquishinessRepository StateFlow -> TileGrid state -> verticalSquish approachLayout
+of every tile). Each frame of the gone -> shade swipe therefore re-measured every QS tile, re-measured the
+spanned tile grid and re-placed every tile and everything below it (scene-transition ElementNode,
+Expandable and Bounceable placement callbacks): ~8% of SystemUI's main thread plus flow dispatch on the
+AMD ZCU104 (1.3 GHz Cortex-A53, simpleperf 2026-12-13). Keep the tiles at full height instead; the shade
+itself still slides in with the scene transition.
+
+---
+--- a/packages/SystemUI/compose/features/src/com/android/systemui/shade/ui/composable/ShadeScene.kt
++++ b/packages/SystemUI/compose/features/src/com/android/systemui/shade/ui/composable/ShadeScene.kt
+@@ -307,15 +307,15 @@
+     val cutoutInsets = WindowInsets.displayCutout
+ 
+     if (!TileRevealFlag.isEnabledInSingleShade) {
+-        val tileSquishiness by
+-            animateContentFloatAsState(
+-                value = 1f,
+-                key = QuickSettings.SharedValues.TilesSquishiness,
+-                canOverflow = false,
+-            )
+-        LaunchedEffectWithLifecycle(Unit) {
+-            snapshotFlow { tileSquishiness }.collect { viewModel.setTileSquishiness(it) }
+-        }
++        animateContentFloatAsState(
++            value = 1f,
++            key = QuickSettings.SharedValues.TilesSquishiness,
++            canOverflow = false,
++        )
++        // Tiles at full height: forwarding the animated squishiness re-measured and re-placed every
++        // QS tile, the tile grid and everything below it on every frame of the shade swipe (~8% of
++        // the main thread on a 1.3 GHz Cortex-A53, AMD ZCU104).
++        LaunchedEffectWithLifecycle(Unit) { viewModel.setTileSquishiness(1f) }
+     }
+ 
+     LaunchedEffectWithLifecycle(Unit) { viewModel.detectShadeModeChanges() }
+@@ -927,9 +927,9 @@
+                                     }
+ 
+                                 if (!TileRevealFlag.isEnabledInSingleShade) {
++                                    // Tiles at full height, see SingleShade.
+                                     LaunchedEffectWithLifecycle(Unit) {
+-                                        snapshotFlow { tileSquishiness }
+-                                            .collect { viewModel.setTileSquishiness(it) }
++                                        viewModel.setTileSquishiness(1f)
+                                     }
+                                 }
+ 

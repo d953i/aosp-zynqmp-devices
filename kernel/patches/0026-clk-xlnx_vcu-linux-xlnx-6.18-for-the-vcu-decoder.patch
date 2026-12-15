@@ -1,0 +1,191 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] clk: xlnx_vcu: linux-xlnx 6.18 version for AMD's al5d VCU decoder
+
+AMD's VCU decoder driver (Xilinx/vcu-modules al5d + common, added in kernel/files) is a child of the xlnx,vcu
+node: it takes the decoder clocks from it and reads struct xvcu_device (logicore_reg_ba) as the parent's
+drvdata and the xvcu_get_* settings helpers. The ACK driver keeps the struct private, creates no child devices
+and exports nothing. This takes the linux-xlnx 6.18 changes: struct xvcu_device in the header,
+xvcu_get_color_depth/memory_depth/clock_frequency/num_cores exported, devm_of_platform_populate() for the
+child codec nodes, and VCU_PLL_CTRL CLKOUTDIV as bits 17:16. Left out: linux-xlnx renames the codec clocks'
+first mux parent from "pll_ref" to "dummy_name"; the mainline allegro-dvt encoder (sibling node, same clock
+provider and settings syscon) works with "pll_ref", so that stays.
+
+diff -urN a/drivers/clk/xilinx/xlnx_vcu.c b/drivers/clk/xilinx/xlnx_vcu.c
+--- a/drivers/clk/xilinx/xlnx_vcu.c	2026-12-14 20:12:28.378952085 -0500
++++ b/drivers/clk/xilinx/xlnx_vcu.c	2026-12-14 20:12:28.379570515 -0500
+@@ -17,6 +17,7 @@
+ #include <linux/mfd/syscon/xlnx-vcu.h>
+ #include <linux/module.h>
+ #include <linux/mod_devicetable.h>
++#include <linux/of_platform.h>
+ #include <linux/platform_device.h>
+ #include <linux/regmap.h>
+ 
+@@ -28,7 +29,7 @@
+ #define VCU_PLL_CTRL_PWR_POR		BIT(2)
+ #define VCU_PLL_CTRL_BYPASS		BIT(3)
+ #define VCU_PLL_CTRL_FBDIV		GENMASK(14, 8)
+-#define VCU_PLL_CTRL_CLKOUTDIV		GENMASK(18, 16)
++#define VCU_PLL_CTRL_CLKOUTDIV		GENMASK(17, 16)
+ 
+ #define VCU_PLL_CFG			0x28
+ #define VCU_PLL_CFG_RES			GENMASK(3, 0)
+@@ -47,30 +48,6 @@
+ #define FVCO_MIN			(1500U * MHZ)
+ #define FVCO_MAX			(3000U * MHZ)
+ 
+-/**
+- * struct xvcu_device - Xilinx VCU init device structure
+- * @dev: Platform device
+- * @pll_ref: pll ref clock source
+- * @aclk: axi clock source
+- * @reset_gpio: vcu reset gpio
+- * @logicore_reg_ba: logicore reg base address
+- * @vcu_slcr_ba: vcu_slcr Register base address
+- * @pll: handle for the VCU PLL
+- * @pll_post: handle for the VCU PLL post divider
+- * @clk_data: clocks provided by the vcu clock provider
+- */
+-struct xvcu_device {
+-	struct device *dev;
+-	struct clk *pll_ref;
+-	struct clk *aclk;
+-	struct gpio_desc *reset_gpio;
+-	struct regmap *logicore_reg_ba;
+-	void __iomem *vcu_slcr_ba;
+-	struct clk_hw *pll;
+-	struct clk_hw *pll_post;
+-	struct clk_hw_onecell_data *clk_data;
+-};
+-
+ static const struct regmap_config vcu_settings_regmap_config = {
+ 	.name = "regmap",
+ 	.reg_bits = 32,
+@@ -226,6 +203,78 @@
+ 	iowrite32(value, iomem + offset);
+ }
+ 
++/**
++ * xvcu_get_color_depth - read the color depth register
++ * @xvcu:	Pointer to the xvcu_device structure
++ *
++ * Return:	Returns 32bit value
++ *
++ */
++u32 xvcu_get_color_depth(struct xvcu_device *xvcu)
++{
++	u32 value;
++
++	if (!regmap_read(xvcu->logicore_reg_ba, VCU_ENC_COLOR_DEPTH, &value))
++		return value;
++	else
++		return 0;
++}
++EXPORT_SYMBOL_GPL(xvcu_get_color_depth);
++
++/**
++ * xvcu_get_memory_depth - read the memory depth register
++ * @xvcu:	Pointer to the xvcu_device structure
++ *
++ * Return:	Returns 32bit value
++ *
++ */
++u32 xvcu_get_memory_depth(struct xvcu_device *xvcu)
++{
++	u32 value;
++
++	if (!regmap_read(xvcu->logicore_reg_ba, VCU_MEMORY_DEPTH, &value))
++		return value;
++	else
++		return 0;
++}
++EXPORT_SYMBOL_GPL(xvcu_get_memory_depth);
++
++/**
++ * xvcu_get_clock_frequency - provide the core clock frequency
++ * @xvcu:	Pointer to the xvcu_device structure
++ *
++ * Return:	Returns 32bit value
++ *
++ */
++u32 xvcu_get_clock_frequency(struct xvcu_device *xvcu)
++{
++	u32 value;
++
++	if (!regmap_read(xvcu->logicore_reg_ba, VCU_CORE_CLK, &value))
++		return value * MHZ;
++	else
++		return 0;
++}
++EXPORT_SYMBOL_GPL(xvcu_get_clock_frequency);
++
++/**
++ * xvcu_get_num_cores - read the number of core register
++ * @xvcu:	Pointer to the xvcu_device structure
++ *
++ * Return:	Returns 32bit value
++ *
++ */
++u32 xvcu_get_num_cores(struct xvcu_device *xvcu)
++{
++	u32 value;
++
++	if (!regmap_read(xvcu->logicore_reg_ba, VCU_NUM_CORE, &value))
++		return value;
++	else
++		return 0;
++}
++EXPORT_SYMBOL_GPL(xvcu_get_num_cores);
++
+ #define to_vcu_pll(_hw) container_of(_hw, struct vcu_pll, hw)
+ 
+ struct vcu_pll {
+@@ -710,6 +759,12 @@
+ 
+ 	dev_set_drvdata(&pdev->dev, xvcu);
+ 
++	ret = devm_of_platform_populate(&pdev->dev);
++	if (ret) {
++		dev_err(&pdev->dev, "Failed to register allegro codecs\n");
++		goto error_clk_provider;
++	}
++
+ 	return 0;
+ 
+ error_clk_provider:
+diff -urN a/include/linux/mfd/syscon/xlnx-vcu.h b/include/linux/mfd/syscon/xlnx-vcu.h
+--- a/include/linux/mfd/syscon/xlnx-vcu.h	2026-12-14 20:12:28.381854132 -0500
++++ b/include/linux/mfd/syscon/xlnx-vcu.h	2026-12-14 20:12:28.382488311 -0500
+@@ -36,4 +36,32 @@
+ #define VCU_GASKET_INIT			0x74
+ #define VCU_GASKET_VALUE		0x03
+ 
++/**
++ * struct xvcu_device - Xilinx VCU init device structure
++ * @dev: Platform device
++ * @pll_ref: pll ref clock source
++ * @aclk: axi clock source
++ * @reset_gpio: vcu reset gpio
++ * @logicore_reg_ba: logicore reg base address
++ * @vcu_slcr_ba: vcu_slcr Register base address
++ * @pll: handle for the VCU PLL
++ * @pll_post: handle for the VCU PLL post divider
++ * @clk_data: clocks provided by the vcu clock provider
++ */
++struct xvcu_device {
++	struct device *dev;
++	struct clk *pll_ref;
++	struct clk *aclk;
++	struct gpio_desc *reset_gpio;
++	struct regmap *logicore_reg_ba;
++	void __iomem *vcu_slcr_ba;
++	struct clk_hw *pll;
++	struct clk_hw *pll_post;
++	struct clk_hw_onecell_data *clk_data;
++};
++
++u32 xvcu_get_color_depth(struct xvcu_device *xvcu);
++u32 xvcu_get_memory_depth(struct xvcu_device *xvcu);
++u32 xvcu_get_clock_frequency(struct xvcu_device *xvcu);
++u32 xvcu_get_num_cores(struct xvcu_device *xvcu);
+ #endif /* __XLNX_VCU_H */

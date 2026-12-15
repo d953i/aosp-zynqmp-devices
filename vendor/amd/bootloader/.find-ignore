@@ -1,0 +1,2 @@
+# Soong's file finder skips a directory that holds a .find-ignore file: embeddedsw, TF-A and U-Boot are built by
+# a17_5_bootfw_zcu104.sh, not by Soong (copied here by a17_3_prep_device.sh)

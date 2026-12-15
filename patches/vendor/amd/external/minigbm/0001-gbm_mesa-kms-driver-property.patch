@@ -1,0 +1,55 @@
+diff --git a/gbm_mesa_driver/gbm_mesa_internals.cpp b/gbm_mesa_driver/gbm_mesa_internals.cpp
+index d119f6a..8544744 100644
+--- a/gbm_mesa_driver/gbm_mesa_internals.cpp
++++ b/gbm_mesa_driver/gbm_mesa_internals.cpp
+@@ -216,15 +216,41 @@ static std::shared_ptr<GbmMesaDriver> gbm_mesa_get_or_init_driver(struct driver
+ 		bool look_for_kms = is_separate_dc_gpu(&gbm_mesa_drv->gpu_node_fd);
+
+ 		if (look_for_kms && !mapper_sphal) {
+-			drv_logi("GPU require KMSRO entry, searching for separate KMS driver...\n");
+-			open_drm_dev(true, [&](int fd, bool is_kms, std::string drm_name) -> bool {
+-				if (!is_kms || gbm_mesa_drv->gbm_node_fd)
+-					return false;
+-
+-				gbm_mesa_drv->gbm_node_fd = UniqueFd(fd);
+-				drv_logi("Found KMS dev %s\n", drm_name.c_str());
+-				return true;
+-			});
++			/* More than one display controller possible (ZynqMP: the DPSUB, or a PL display controller
++			 * with the DPSUB as its bridge, or both): the first KMS card in /dev/dri order depends on
++			 * probe order. vendor.gralloc.minigbm.kms_driver is a comma-separated list of driver names
++			 * in order of preference (e.g. "pl-compositor,zynqmp-dpsub": the PL compositor when the PL
++			 * design has one, else the DPSUB, so one image serves both); any KMS device if none of
++			 * them is there. */
++			char kms_driver[PROPERTY_VALUE_MAX];
++			property_get("vendor.gralloc.minigbm.kms_driver", kms_driver, "");
++			drv_logi("GPU require KMSRO entry, searching for separate KMS driver %s...\n",
++				 kms_driver);
++			std::vector<std::string> wanted;
++			std::string list(kms_driver);
++			for (size_t p = 0; p <= list.size();) {
++				size_t e = list.find(',', p);
++				if (e == std::string::npos)
++					e = list.size();
++				if (e > p)
++					wanted.push_back(list.substr(p, e - p));
++				p = e + 1;
++			}
++			wanted.push_back("");	/* any KMS device */
++			for (const std::string &want : wanted) {
++				if (gbm_mesa_drv->gbm_node_fd)
++					break;
++				open_drm_dev(true, [&](int fd, bool is_kms, std::string drm_name) -> bool {
++					if (!is_kms || gbm_mesa_drv->gbm_node_fd)
++						return false;
++					if (!want.empty() && drm_name != want)
++						return false;
++
++					gbm_mesa_drv->gbm_node_fd = UniqueFd(fd);
++					drv_logi("Found KMS dev %s\n", drm_name.c_str());
++					return true;
++				});
++			}
+ 			/* cardX KMS node need this otherwise composer won't be able to configure
+ 			 * KMS state */
+ 			if (gbm_mesa_drv->gbm_node_fd)

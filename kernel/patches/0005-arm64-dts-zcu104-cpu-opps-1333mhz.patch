@@ -1,0 +1,30 @@
+Subject: arm64: dts: zcu104: CPU OPPs for a 1333 MHz APLL
+
+The XCZU7EV -2 on the ZCU104 runs the APU up to 1333 MHz (DS925). a17_5_bootfw_zcu104.sh sets APLL to 1333 MHz in
+the FSBL psu_init (as the K26 SOM); the OPP table follows with the K26 SOM's values (zynqmp-sm-k26-revA.dts).
+With the old 1200/600/400/300 MHz OPPs cpufreq-dt would not reach 1333 MHz.
+
+diff --git a/arch/arm64/boot/dts/xilinx/zynqmp-zcu104-revC.dts b/arch/arm64/boot/dts/xilinx/zynqmp-zcu104-revC.dts
+index 3ee8ab224..781c5655b 100644
+--- a/arch/arm64/boot/dts/xilinx/zynqmp-zcu104-revC.dts
++++ b/arch/arm64/boot/dts/xilinx/zynqmp-zcu104-revC.dts
+@@ -559,3 +559,19 @@ dpsub_dp_out: endpoint {
+ 		remote-endpoint = <&dpcon_in>;
+ 	};
+ };
++
++/* APLL 1333 MHz from the FSBL psu_init (a17_5_bootfw_zcu104.sh, XCZU7EV -2 limit), OPPs as the K26 SOM */
++&cpu_opp_table {
++	opp00 {
++		opp-hz = /bits/ 64 <1333333333>;
++	};
++	opp01 {
++		opp-hz = /bits/ 64 <666666666>;
++	};
++	opp02 {
++		opp-hz = /bits/ 64 <444444444>;
++	};
++	opp03 {
++		opp-hz = /bits/ 64 <333333333>;
++	};
++};

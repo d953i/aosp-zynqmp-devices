@@ -1,0 +1,2 @@
+# Soong's file finder skips a directory that holds a .find-ignore file: GloDroid's PinePhone port is only the
+# source of patches (a17_3_prep_device.sh); its own AndroidProducts.mk and device files must not reach lunch

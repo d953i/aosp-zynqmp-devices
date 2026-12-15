@@ -1,0 +1,45 @@
+#
+# GLES 2.0 from Mesa lima (Mali-400 MP2), GloDroid common/graphics. Mali-400 is GLES 2.0 only (no AEP/3.x).
+#
+PRODUCT_PACKAGES += \
+    libEGL_mesa \
+    libGLESv1_CM_mesa \
+    libGLESv2_mesa \
+    libgallium_dri
+
+PRODUCT_VENDOR_PROPERTIES += \
+    ro.hardware.egl=mesa \
+    ro.opengles.version=131072 \
+    debug.hwui.renderer=skiagl
+
+# No background/window blur (as low-end devices): SurfaceFlinger's multi-pass Kawase blur behind the notification
+# shade took about half of its GPU time and SystemUI frames went 550 -> 300 ms median with blur off (measured
+# 2026-12-12 at 1080p, settings global disable_window_blurs 1). SystemUI then uses its opaque scrims.
+PRODUCT_VENDOR_PROPERTIES += \
+    ro.surface_flinger.supports_background_blur=0
+
+# Region sampling (luma of the screen behind the taskbar/navigation handle, for light/dark icons) at most once a
+# second instead of every 100 ms: each sample is a GPU capture plus a CPU read of write-combined memory, ~35 ms,
+# 3.3 per second while the launcher animated (2026-12-12). Icons follow a background change within 1 s.
+PRODUCT_VENDOR_PROPERTIES += \
+    debug.sf.region_sampling_period_ns=1000000000
+
+# No GPU backpressure in SurfaceFlinger (as NXP i.MX8MP, init.imx8mp.rc): SF waited ~7 ms for its previous GPU
+# composition before starting the next one, so one composition took just over a vsync and SF ran on every 2nd one.
+# Off (2026-12-13, 720p notification shade swipes): SF compositions 25 -> 33 per second, SystemUI RenderThread wait
+# for a free buffer 8.2 -> 5.5 ms, frame median 38 -> 28-34 ms. ro.surface_flinger.max_frame_buffer_acquired_buffers=3
+# (NXP's other setting) measured no further gain.
+PRODUCT_VENDOR_PROPERTIES += \
+    debug.sf.enable_gl_backpressure=0
+
+# OpenGL ES 3.x in software for chosen apps only: ANGLE (/system libEGL_angle, always built) on SwiftShader Vulkan.
+# Per app: settings put global angle_gl_driver_selection_pkgs <pkg>; ... angle_gl_driver_selection_values angle.
+# For apps that need ES 3 (Chromium 149 WebView without its GLES2 fallback: init.common.rc). No
+# android.hardware.vulkan.* feature files: apps that check for Vulkan still see none, and SurfaceFlinger stays on
+# GL (debug.renderengine.backend) so the GPU keeps composing.
+PRODUCT_REQUIRES_INSECURE_EXECMEM_FOR_SWIFTSHADER := true
+PRODUCT_PACKAGES += \
+    vulkan.pastel
+PRODUCT_VENDOR_PROPERTIES += \
+    ro.hardware.vulkan=pastel \
+    debug.renderengine.backend=skiaglthreaded

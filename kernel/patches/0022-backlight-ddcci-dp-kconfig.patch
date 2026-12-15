@@ -1,0 +1,23 @@
+--- a/drivers/video/backlight/Kconfig
++++ b/drivers/video/backlight/Kconfig
+@@ -494,6 +494,13 @@
+ 	  If you have a LCD backlight adjustable by LED class driver, say Y
+ 	  to enable this driver.
+ 
++config BACKLIGHT_DDCCI_DP
++	tristate "DDC/CI backlight for DisplayPort monitors"
++	depends on I2C
++	help
++	  Brightness of an external DisplayPort monitor through DDC/CI (VESA MCCS VCP 0x10) over the DP AUX
++	  channel's I2C adapter, as a backlight device (AOSP17 ZCU104: Android brightness via drm_hwcomposer).
++
+ endif # BACKLIGHT_CLASS_DEVICE
+ 
+ endmenu
+--- a/drivers/video/backlight/Makefile
++++ b/drivers/video/backlight/Makefile
+@@ -60,3 +60,4 @@
+ obj-$(CONFIG_BACKLIGHT_ARCXCNN) 	+= arcxcnn_bl.o
+ obj-$(CONFIG_BACKLIGHT_RAVE_SP)		+= rave-sp-backlight.o
+ obj-$(CONFIG_BACKLIGHT_LED)		+= led_bl.o
++obj-$(CONFIG_BACKLIGHT_DDCCI_DP)	+= ddcci_dp_bl.o

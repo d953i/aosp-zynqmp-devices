@@ -1,0 +1,36 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] libaudiopermission: AID_GRAPHICS (boot animation) as a trusted system uid
+
+bootanimation runs as AID_GRAPHICS, which has no package. AudioFlinger could not resolve it
+("NPC::getPackagesForUid: uid not found: 1003"), so the boot animation's sound never played on AOSP 17, and once
+audioserver serves before system_server (0003) its track creation waited in AppOpsManager for the appops service
+until the createTrack TimeCheck aborted audioserver. Treat it like the other system uids:
+- NativePermissionController: fixed package name "android" (as AID_SYSTEM).
+- skipOpsForUid(): no app-op (playback hardening) sessions.
+
+---
+--- a/media/libaudiopermission/include/media/AudioPermissionPolicy.h
++++ b/media/libaudiopermission/include/media/AudioPermissionPolicy.h
+@@ -38,6 +38,9 @@
+         case AID_MEDIA:
+         case AID_AUDIOSERVER:
+         case AID_CAMERASERVER:
++        // the boot animation's sound: no app-op sessions (they wait for system_server's appops service, and
++        // AudioFlinger's createTrack TimeCheck aborted audioserver after 5 s at boot)
++        case AID_GRAPHICS:
+             return true;
+         default:
+             return false;
+--- a/media/libaudiopermission/NativePermissionController.cpp
++++ b/media/libaudiopermission/NativePermissionController.cpp
+@@ -48,6 +48,10 @@
+             return "audioserver";
+         case AID_CAMERASERVER:
+             return "cameraserver";
++        // The boot animation (bootanimation runs as graphics) has no package: without a fixed name every
++        // AudioTrack it creates failed ("NPC::getPackagesForUid: uid not found: 1003"), no boot sound.
++        case AID_GRAPHICS:
++            return "android";
+         default:
+             return std::nullopt;
+     }

@@ -1,0 +1,31 @@
+Subject: bootmeth_android: boot from any block device, not only MMC (ZCU104 SATA SSD)
+
+Mainline bootmeth_android only accepts MMC boot devices (android_check) and loads the BCB from "mmc" <devnum>.
+Android on the ZCU104 M.2 SATA SSD (scsi 0) needs the same on SCSI: android_check accepts any block device and the
+BCB is loaded from the boot device's own interface (blk_get_uclass_name). AVB (LIBAVB) is off in this build; its
+avb_ops are MMC-only and stay untouched.
+
+diff -ruN a/boot/bootmeth_android.c b/boot/bootmeth_android.c
+--- a/boot/bootmeth_android.c	2026-12-10 17:50:06.973427304 -0500
++++ b/boot/bootmeth_android.c	2026-12-10 17:50:06.982228839 -0500
+@@ -52,8 +52,8 @@
+ 
+ static int android_check(struct udevice *dev, struct bootflow_iter *iter)
+ {
+-	/* This only works on mmc devices */
+-	if (bootflow_iter_check_mmc(iter))
++	/* This only works on block devices (mmc; scsi for the ZCU104 SATA SSD) */
++	if (bootflow_iter_check_blk(iter))
+ 		return log_msg_ret("mmc", -ENOTSUPP);
+ 
+ 	/*
+@@ -227,7 +227,8 @@
+ 	if (ret < 0)
+ 		return log_msg_ret("part", ret);
+ 
+-	ret = bcb_find_partition_and_load("mmc", desc->devnum, BCB_PART_NAME);
++	ret = bcb_find_partition_and_load(blk_get_uclass_name(desc->uclass_id),
++					  desc->devnum, BCB_PART_NAME);
+ 	if (ret < 0)
+ 		return log_msg_ret("bcb load", ret);
+ 

@@ -1,0 +1,3 @@
+# Soong's file finder skips a directory that holds a .find-ignore file: the Android common kernel is built by
+# a17_4_kernel.sh, not by Soong (copied into the synced project by a17_3_prep_device.sh as an untracked file;
+# a17_4_kernel.sh's git clean keeps it)

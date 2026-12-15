@@ -1,0 +1,14 @@
+// RPU Demo: shows the R5 cores through vendor.amd.hardware.rpu (state, start/stop, firmware info, rpmsg
+// round-trip latency, and a compute offload: count primes on the R5 next to the same Java code on an A53).
+// Platform-signed (platform_app domain; the HAL's sepolicy lets it call the service).
+android_app {
+    name: "RpuDemo",
+    srcs: ["src/**/*.java"],
+    platform_apis: true,
+    certificate: "platform",
+    system_ext_specific: true,
+    static_libs: ["vendor.amd.hardware.rpu-V1-java"],
+    optimize: {
+        enabled: false,
+    },
+}

@@ -1,0 +1,12 @@
+<!-- vendor.amd.hardware.rpu (shared/rpu): a device-specific HAL, so the framework matrix lists it for the
+     device manifest's entry (DEVICE_FRAMEWORK_COMPATIBILITY_MATRIX_FILE in BoardConfig.mk) -->
+<compatibility-matrix version="1.0" type="framework">
+    <hal format="aidl">
+        <name>vendor.amd.hardware.rpu</name>
+        <version>1</version>
+        <interface>
+            <name>IRpu</name>
+            <instance>default</instance>
+        </interface>
+    </hal>
+</compatibility-matrix>

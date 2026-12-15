@@ -1,0 +1,30 @@
+# Extension of android.hardware.media.c2-default-seccomp_policy for the V4L2 Codec2 components (external/v4l2_codec2
+# README "codec2.vendor.ext.policy" + its libchrome event loop/threads). ioctl (V4L2) is already allowed by the
+# default policy (filtered by SELinux).
+epoll_create1: 1
+epoll_ctl: 1
+epoll_pwait: 1
+eventfd2: 1
+sched_getaffinity: 1
+sched_setscheduler: 1
+sched_getparam: 1
+sched_getscheduler: 1
+getpriority: 1
+fcntl: 1
+dup3: 1
+uname: 1
+sysinfo: 1
+pselect6: 1
+timerfd_create: 1
+timerfd_settime: 1
+getcwd: 1
+# Mesa/EGL in the encoder for the GPU RGB->NV12 path (external/v4l2_codec2 0002 GpuYuvConverter): sched_setaffinity
+# killed the service on the board (2026-12-12, "blocked syscall: sched_setaffinity"); the rest are calls Mesa's
+# loader/threads typically make
+sched_setaffinity: 1
+sched_yield: 1
+readlinkat: 1
+getdents64: 1
+memfd_create: 1
+madvise: 1
+mremap: 1

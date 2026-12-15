@@ -1,0 +1,87 @@
+# AMD ZynqMP boards, installed as /vendor/etc/init/init.${ro.hardware}.rc (dragonboard init.common.rc
+# without Wi-Fi and the Qualcomm services; 4x Cortex-A53). No USB gadget: ZCU104 and KV260 have host-only USB
+# ports, adb runs over Ethernet (full.mk).
+
+on early-fs
+    start vold
+
+on fs
+    mount_all /vendor/etc/fstab.${ro.hardware} --early
+    swapon_all /vendor/etc/fstab.${ro.hardware}
+
+on post-fs
+    # set RLIMIT_MEMLOCK to 64MB
+    setrlimit 8 67108864 67108864
+
+on late-fs
+    mount_all /vendor/etc/fstab.${ro.hardware} --late
+    # Early boot animation (as Pixel's init.<board>.rc): the display chain would otherwise wait for "on boot"
+    # (class hal/core, ~10.5 s): hwcomposer-3 (early_hal, already up) blocks until the gralloc allocator is
+    # registered, SurfaceFlinger needs both and starts bootanim itself. All three use only bootstrap APEXes
+    # (com.android.runtime; bootanimation links libbootanimation_preapex), so they may start before APEX
+    # activation; SurfaceFlinger's shader cache waits up to 5 s for service.sf.cache_dir_available (post-fs-data).
+    start vendor.graphics.allocator
+    start surfaceflinger
+
+on init
+    # ZRAM setup (needs CONFIG_ZRAM_BACKEND_LZ4 since 6.12)
+    write /sys/block/zram0/comp_algorithm lz4
+
+    # Initialize cpusets to boot-time values
+    write /dev/cpuset/foreground/cpus 0-3
+    write /dev/cpuset/background/cpus 0-3
+    write /dev/cpuset/system-background/cpus 0-3
+    write /dev/cpuset/top-app/cpus 0-3
+
+# Off (2026-12-10): dragonboard debugfs sw_sync access for graphics tests; vendor_init may not setattr debugfs
+# (SELinux denial at every boot) and AOSP 17 keeps debugfs off user builds anyway
+#on early-boot
+#    # debugfs is already mounted by init (userdebug)
+#    chmod 755 /sys/kernel/debug
+#    chmod 755 /sys/kernel/debug/sync
+#    chown graphics graphics /sys/kernel/debug/sync/sw_sync
+#    chmod 777 /sys/kernel/debug/sync/sw_sync
+#    chown graphics graphics /sys/kernel/debug/sync/info
+
+on property:sys.boot_completed=1
+    chmod 0755 /sys/kernel/debug/tracing
+    # update cpuset now that processors are up: foreground 0-2, top-app all, background one core
+    write /dev/cpuset/foreground/cpus 0-2
+    write /dev/cpuset/top-app/cpus 0-3
+    write /dev/cpuset/background/cpus 0
+    write /dev/cpuset/system-background/cpus 0-1
+    trigger sys-boot-completed-set
+
+# Off (2026-12-10): zram0 is already set up by swapon_all in "on fs" above; this second one (dragonboard) only made
+# the kernel log "zram: Cannot change disksize for initialized device" at boot completed
+#on sys-boot-completed-set && property:persist.sys.zram_enabled=1
+#    swapon_all
+
+# Optional fixed bench address next to DHCP (a product sets ro.vendor.amd.eth0_alias, e.g. 192.168.1.8/24:
+# adb connect 192.168.1.8)
+on sys-boot-completed-set && property:ro.debuggable=1 && property:ro.vendor.amd.eth0_alias=*
+    exec u:r:su:s0 root root -- /system/bin/ip addr add ${ro.vendor.amd.eth0_alias} dev eth0
+
+# Early address for adb over Ethernet (debug builds, user 2026-12-12: scrcpy recordings from the boot animation on).
+# The IP otherwise comes from system_server's Ethernet service at the end of boot. Set once on the board, e.g.
+#   adb shell su 0 setprop persist.vendor.debug.early_ip 192.168.1.50/24      (the board's DHCP address)
+# Persistent properties load at post-fs-data, right after SurfaceFlinger starts (late-fs). early_ip.sh also adds
+# the routing rule replies need before Android configures the network, and keeps both until boot completes.
+# When the Ethernet service takes eth0 over it flushes the address: adb drops once for a few seconds.
+on property:persist.vendor.debug.early_ip=* && property:ro.debuggable=1
+#    exec_background u:r:su:s0 root root -- /system/bin/sh -c "ip link set eth0 up; ip addr add ${persist.vendor.debug.early_ip} dev eth0"
+# Off 2026-12-12: address only, the board still did not answer (Android's ip rules, see early_ip.sh)
+    exec_background u:r:su:s0 root root -- /system/bin/sh /vendor/bin/early_ip.sh ${persist.vendor.debug.early_ip}
+
+# WebView (Chromium 149) asks for an OpenGL ES 3.0 context only; Mali-400 is ES 2.0, so its GPU init failed and web
+# content was rasterized and composited in software ("tile memory limits exceeded", 250 ms median frames). With the
+# GLES2 fallback allowed again (feature FallbackToSWIfGLES3NotSupported off) it composites on the GPU: 0 tile
+# warnings, 85 ms median, pages render correctly (2026-12-11). WebView reads this file on debuggable builds only;
+# created once, so a hand-edited file stays (vendor_init may not write /data/local/tmp: su, like the eth0 alias).
+on property:sys.boot_completed=1 && property:ro.debuggable=1
+    exec u:r:su:s0 shell shell -- /system/bin/sh -c "[ -e /data/local/tmp/webview-command-line ] || echo '_ --disable-features=FallbackToSWIfGLES3NotSupported' > /data/local/tmp/webview-command-line"
+
+service suspend_blocker /vendor/bin/suspend_blocker
+    class early_hal # Start together with system_suspend HAL
+    group system
+    user root

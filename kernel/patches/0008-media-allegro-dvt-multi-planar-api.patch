@@ -1,0 +1,428 @@
+Subject: media: allegro-dvt: multi-planar V4L2 API (for Android's Codec2 V4L2 components)
+
+Android's Codec2 V4L2 components (AOSP external/v4l2_codec2, from ChromeOS) only use the _MPLANE buffer types: with
+the single-planar allegro-dvt they found no encoder profiles ("V4L2EncodeInterface: No supported profiles") and the
+ZynqMP VCU H.264 encoder was not offered to MediaCodec. The vb2 queues and the device caps become multi-planar (one
+plane: NV12 in, bitstream out); *_mplane format ioctls translate to the single-planar handlers, which stay as they
+are; format enumeration, S/G_PARM and the channel creation at STREAMON accept the _MPLANE types. G/S_SELECTION
+(crop on the raw queue = always the whole frame, as the firmware pads internally): Codec2's encoder sets the visible
+rectangle and fails without it ("Failed to crop to specified visible rectangle"). V4L2_CID_MPEG_VIDEO_FORCE_KEY_FRAME
+(Codec2 sets the GOP size to 0 and requests each key frame; "Failed requesting key frame"): the next ENCODE_FRAME
+carries AL_OPT_RESTART_GOP, which starts a new GOP with an IDR frame. Channels use the encoder buffer only when it
+has a size (settings memory depth > 0; VCU IP option ENC_BUFFER_EN): without one the "Encoder Buffer Enable"
+control (default 1) enabled a 0-bit buffer and the MCU refused to create channels ("resource unavailable (8e)");
+the INIT message then announces no buffer (size and colour depth -1, real core count and clock): a 0-size buffer
+with channels not using it made the v2019.2 MCU assert. MCU log messages (type 0x13: assertions, exceptions) go to
+the kernel log, and the status mailbox is drained on each interrupt (log messages have no interrupt of their own
+and blocked the replies behind them). CBR uses the target bitrate as the maximum (and for the CPB size): Codec2
+sets only the target, and the MCU asserted on a CBR channel whose maximum (the peak control) differed. Raw NV12
+layout: the luma plane height is rounded up to 16 (format height = coded height, visible height = crop selection),
+as Android's gralloc lays out video buffers; the UV plane was read 8 rows too early at 1080p (green top band).
+P frames get a filler NAL in front of the slice like I frames instead of a plane data_offset: Codec2 ignores
+data_offset, and every P frame started with stale bytes (old SPS/PPS) that broke the stream.
+
+diff -ruN a/drivers/media/platform/allegro-dvt/allegro-core.c b/drivers/media/platform/allegro-dvt/allegro-core.c
+--- a/drivers/media/platform/allegro-dvt/allegro-core.c	2026-12-11 09:59:37.411486405 -0500
++++ b/drivers/media/platform/allegro-dvt/allegro-core.c	2026-12-11 09:59:37.421654800 -0500
+@@ -214,6 +214,7 @@
+ 
+ 	u32 pixelformat;
+ 	unsigned int sizeimage_raw;
++	unsigned int raw_height;
+ 	unsigned int osequence;
+ 
+ 	u32 codec;
+@@ -221,6 +222,7 @@
+ 	unsigned int csequence;
+ 
+ 	bool frame_rc_enable;
++	bool force_key_frame;
+ 	unsigned int bitrate;
+ 	unsigned int bitrate_peak;
+ 
+@@ -934,15 +936,31 @@
+ 	if (!tmp)
+ 		goto out;
+ 
+-	size = allegro_mbox_read(mbox, tmp, mbox->size);
+-	if (size < 0)
+-		goto out;
++	for (;;) {
++		unsigned int head, tail;
+ 
+-	err = allegro_decode_mail(msg, tmp);
+-	if (err)
+-		goto out;
++		regmap_read(dev->sram, mbox->head, &head);
++		regmap_read(dev->sram, mbox->tail, &tail);
++		if (head == tail)
++			break;
++
++		size = allegro_mbox_read(mbox, tmp, mbox->size);
++		if (size < 0)
++			break;
+ 
+-	allegro_handle_message(dev, msg);
++		/* header: u16 length, u16 type; 0x13 = MCU log text */
++		if (size > 4 && (tmp[0] >> 16) == 0x13) {
++			dev_info(&dev->plat_dev->dev, "mcu: %.*s\n",
++				 (int)(size - 4), (char *)&tmp[1]);
++			continue;
++		}
++
++		err = allegro_decode_mail(msg, tmp);
++		if (err)
++			continue;
++
++		allegro_handle_message(dev, msg);
++	}
+ 
+ out:
+ 	kfree(tmp);
+@@ -1008,7 +1026,7 @@
+ 	msg.suballoc_dma = to_mcu_addr(dev, suballoc_dma);
+ 	msg.suballoc_size = to_mcu_size(dev, suballoc_size);
+ 
+-	if (dev->has_encoder_buffer) {
++	if (dev->has_encoder_buffer && dev->encoder_buffer.size) {
+ 		msg.encoder_buffer_size = dev->encoder_buffer.size;
+ 		msg.encoder_buffer_color_depth = dev->encoder_buffer.color_depth;
+ 		msg.num_cores = dev->encoder_buffer.num_cores;
+@@ -1265,20 +1283,25 @@
+ 	param->max_transfo_depth_intra = channel->max_transfo_depth_intra;
+ 	param->max_transfo_depth_inter = channel->max_transfo_depth_inter;
+ 
+-	param->encoder_buffer_enabled = v4l2_ctrl_g_ctrl(channel->encoder_buffer);
++	param->encoder_buffer_enabled = channel->dev->has_encoder_buffer &&
++					channel->dev->encoder_buffer.size &&
++					v4l2_ctrl_g_ctrl(channel->encoder_buffer);
+ 	param->encoder_buffer_offset = 0;
+ 
+ 	param->rate_control_mode = channel->frame_rc_enable ?
+ 		v4l2_bitrate_mode_to_mcu_mode(bitrate_mode) : 0;
+ 
+-	param->cpb_size = v4l2_cpb_size_to_mcu(cpb_size, channel->bitrate_peak);
++	param->cpb_size = v4l2_cpb_size_to_mcu(cpb_size,
++		bitrate_mode == V4L2_MPEG_VIDEO_BITRATE_MODE_CBR ?
++		channel->bitrate : channel->bitrate_peak);
+ 	/* Shall be ]0;cpb_size in 90 kHz units]. Use maximum value. */
+ 	param->initial_rem_delay = param->cpb_size;
+ 	param->framerate = DIV_ROUND_UP(channel->framerate.numerator,
+ 					channel->framerate.denominator);
+ 	param->clk_ratio = channel->framerate.denominator == 1001 ? 1001 : 1000;
+ 	param->target_bitrate = channel->bitrate;
+-	param->max_bitrate = channel->bitrate_peak;
++	param->max_bitrate = bitrate_mode == V4L2_MPEG_VIDEO_BITRATE_MODE_CBR ?
++		channel->bitrate : channel->bitrate_peak;
+ 	param->initial_qp = i_frame_qp;
+ 	param->min_qp = allegro_channel_get_min_qp(channel);
+ 	param->max_qp = allegro_channel_get_max_qp(channel);
+@@ -1391,7 +1414,9 @@
+ 					 u64 src_handle)
+ {
+ 	struct mcu_msg_encode_frame msg;
+-	bool use_encoder_buffer = v4l2_ctrl_g_ctrl(channel->encoder_buffer);
++	bool use_encoder_buffer = dev->has_encoder_buffer &&
++				  dev->encoder_buffer.size &&
++				  v4l2_ctrl_g_ctrl(channel->encoder_buffer);
+ 
+ 	memset(&msg, 0, sizeof(msg));
+ 
+@@ -1409,6 +1434,10 @@
+ 	msg.src_y = to_codec_addr(dev, src_y);
+ 	msg.src_uv = to_codec_addr(dev, src_uv);
+ 	msg.stride = channel->stride;
++	if (channel->force_key_frame) {
++		msg.request_options |= AL_OPT_RESTART_GOP;
++		channel->force_key_frame = false;
++	}
+ 
+ 	allegro_mbox_send(dev->mbox_command, &msg);
+ 
+@@ -2095,10 +2124,11 @@
+ 			 channel->mcu_channel_id, len);
+ 	}
+ 
+-	if (msg->slice_type != AL_ENC_SLICE_TYPE_I && !msg->is_idr) {
+-		dst_buf->vb2_buf.planes[0].data_offset = free;
+-		free = 0;
+-	} else {
++	/*
++	 * Always a filler NAL before the slice (also for P frames, which used data_offset): users
++	 * that ignore data_offset (Android's Codec2 V4L2 encoder) then still get a clean stream.
++	 */
++	{
+ 		if (channel->codec == V4L2_PIX_FMT_H264)
+ 			len = nal_h264_write_filler(&dev->plat_dev->dev, curr, free);
+ 		else
+@@ -2750,7 +2780,8 @@
+ 	channel->xfer_func = V4L2_XFER_FUNC_DEFAULT;
+ 
+ 	channel->pixelformat = V4L2_PIX_FMT_NV12;
+-	channel->sizeimage_raw = channel->stride * channel->height * 3 / 2;
++	channel->raw_height = round_up(channel->height, 16);
++	channel->sizeimage_raw = channel->stride * channel->raw_height * 3 / 2;
+ 
+ 	channel->codec = V4L2_PIX_FMT_H264;
+ }
+@@ -2910,7 +2941,7 @@
+ 	struct allegro_channel *channel = priv;
+ 
+ 	src_vq->dev = &channel->dev->plat_dev->dev;
+-	src_vq->type = V4L2_BUF_TYPE_VIDEO_OUTPUT;
++	src_vq->type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
+ 	src_vq->io_modes = VB2_DMABUF | VB2_MMAP;
+ 	src_vq->mem_ops = &vb2_dma_contig_memops;
+ 	src_vq->drv_priv = channel;
+@@ -2923,7 +2954,7 @@
+ 		return err;
+ 
+ 	dst_vq->dev = &channel->dev->plat_dev->dev;
+-	dst_vq->type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
++	dst_vq->type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+ 	dst_vq->io_modes = VB2_DMABUF | VB2_MMAP;
+ 	dst_vq->mem_ops = &vb2_dma_contig_memops;
+ 	dst_vq->drv_priv = channel;
+@@ -3002,6 +3033,9 @@
+ 	case V4L2_CID_MPEG_VIDEO_FRAME_RC_ENABLE:
+ 		channel->frame_rc_enable = ctrl->val;
+ 		break;
++	case V4L2_CID_MPEG_VIDEO_FORCE_KEY_FRAME:
++		channel->force_key_frame = true;
++		break;
+ 	case V4L2_CID_MPEG_VIDEO_BITRATE_MODE:
+ 		channel->bitrate = channel->mpeg_video_bitrate->val;
+ 		channel->bitrate_peak = channel->mpeg_video_bitrate_peak->val;
+@@ -3184,6 +3218,8 @@
+ 			V4L2_CID_MPEG_VIDEO_GOP_SIZE,
+ 			0, ALLEGRO_GOP_SIZE_MAX,
+ 			1, ALLEGRO_GOP_SIZE_DEFAULT);
++	v4l2_ctrl_new_std(handler, &allegro_ctrl_ops,
++			  V4L2_CID_MPEG_VIDEO_FORCE_KEY_FRAME, 0, 0, 0, 0);
+ 	channel->encoder_buffer = v4l2_ctrl_new_custom(handler,
+ 			&allegro_encoder_buffer_ctrl_config, NULL);
+ 	v4l2_ctrl_new_std(handler,
+@@ -3261,11 +3297,13 @@
+ {
+ 	switch (f->type) {
+ 	case V4L2_BUF_TYPE_VIDEO_OUTPUT:
++	case V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE:
+ 		if (f->index >= 1)
+ 			return -EINVAL;
+ 		f->pixelformat = V4L2_PIX_FMT_NV12;
+ 		break;
+ 	case V4L2_BUF_TYPE_VIDEO_CAPTURE:
++	case V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE:
+ 		if (f->index >= 2)
+ 			return -EINVAL;
+ 		if (f->index == 0)
+@@ -3361,6 +3399,7 @@
+ 	f->fmt.pix.xfer_func = channel->xfer_func;
+ 
+ 	f->fmt.pix.pixelformat = channel->pixelformat;
++	f->fmt.pix.height = channel->raw_height;
+ 	f->fmt.pix.bytesperline = channel->stride;
+ 	f->fmt.pix.sizeimage = channel->sizeimage_raw;
+ 
+@@ -3385,6 +3424,7 @@
+ 				    ALLEGRO_HEIGHT_MIN, ALLEGRO_HEIGHT_MAX);
+ 
+ 	f->fmt.pix.pixelformat = V4L2_PIX_FMT_NV12;
++	f->fmt.pix.height = round_up(f->fmt.pix.height, 16);
+ 	f->fmt.pix.bytesperline = round_up(f->fmt.pix.width, 32);
+ 	f->fmt.pix.sizeimage =
+ 		f->fmt.pix.bytesperline * f->fmt.pix.height * 3 / 2;
+@@ -3396,6 +3436,8 @@
+ 				 struct v4l2_format *f)
+ {
+ 	struct allegro_channel *channel = file_to_channel(file);
++	unsigned int visible_height = clamp_t(__u32, f->fmt.pix.height,
++					       ALLEGRO_HEIGHT_MIN, ALLEGRO_HEIGHT_MAX);
+ 	int err;
+ 
+ 	err = allegro_try_fmt_vid_out(file, fh, f);
+@@ -3403,7 +3445,8 @@
+ 		return err;
+ 
+ 	channel->width = f->fmt.pix.width;
+-	channel->height = f->fmt.pix.height;
++	channel->height = visible_height;
++	channel->raw_height = f->fmt.pix.height;
+ 	channel->stride = f->fmt.pix.bytesperline;
+ 	channel->sizeimage_raw = f->fmt.pix.sizeimage;
+ 
+@@ -3488,7 +3531,7 @@
+ 	struct allegro_channel *channel = file_to_channel(file);
+ 	int err;
+ 
+-	if (type == V4L2_BUF_TYPE_VIDEO_CAPTURE) {
++	if (V4L2_TYPE_IS_CAPTURE(type)) {
+ 		err = allegro_create_channel(channel);
+ 		if (err)
+ 			return err;
+@@ -3503,7 +3546,7 @@
+ 	struct allegro_channel *channel = file_to_channel(file);
+ 	struct v4l2_fract *timeperframe;
+ 
+-	if (a->type != V4L2_BUF_TYPE_VIDEO_OUTPUT)
++	if (!V4L2_TYPE_IS_OUTPUT(a->type))
+ 		return -EINVAL;
+ 
+ 	a->parm.output.capability = V4L2_CAP_TIMEPERFRAME;
+@@ -3521,7 +3564,7 @@
+ 	struct v4l2_fract *timeperframe;
+ 	int div;
+ 
+-	if (a->type != V4L2_BUF_TYPE_VIDEO_OUTPUT)
++	if (!V4L2_TYPE_IS_OUTPUT(a->type))
+ 		return -EINVAL;
+ 
+ 	a->parm.output.capability = V4L2_CAP_TIMEPERFRAME;
+@@ -3548,6 +3591,114 @@
+ 	}
+ }
+ 
++/*
++ * Multi-planar API (one plane): Android's Codec2 V4L2 components (external/v4l2_codec2) only use the _MPLANE buffer
++ * types. The single-planar handlers do the work; these translate v4l2_pix_format_mplane with num_planes = 1.
++ */
++static void allegro_pix_to_mp(struct v4l2_format *f, const struct v4l2_pix_format *pix)
++{
++	struct v4l2_pix_format_mplane *mp = &f->fmt.pix_mp;
++	struct v4l2_pix_format p = *pix;
++
++	memset(mp, 0, sizeof(*mp));
++	mp->width = p.width;
++	mp->height = p.height;
++	mp->pixelformat = p.pixelformat;
++	mp->field = p.field;
++	mp->colorspace = p.colorspace;
++	mp->ycbcr_enc = p.ycbcr_enc;
++	mp->quantization = p.quantization;
++	mp->xfer_func = p.xfer_func;
++	mp->num_planes = 1;
++	mp->plane_fmt[0].bytesperline = p.bytesperline;
++	mp->plane_fmt[0].sizeimage = p.sizeimage;
++}
++
++static void allegro_mp_to_pix(struct v4l2_pix_format *pix, const struct v4l2_format *f)
++{
++	const struct v4l2_pix_format_mplane *mp = &f->fmt.pix_mp;
++
++	memset(pix, 0, sizeof(*pix));
++	pix->width = mp->width;
++	pix->height = mp->height;
++	pix->pixelformat = mp->pixelformat;
++	pix->field = mp->field;
++	pix->colorspace = mp->colorspace;
++	pix->ycbcr_enc = mp->ycbcr_enc;
++	pix->quantization = mp->quantization;
++	pix->xfer_func = mp->xfer_func;
++	pix->bytesperline = mp->plane_fmt[0].bytesperline;
++	pix->sizeimage = mp->plane_fmt[0].sizeimage;
++}
++
++#define ALLEGRO_FMT_MPLANE(fn, sp_type)						\
++static int fn##_mplane(struct file *file, void *fh, struct v4l2_format *f)	\
++{										\
++	struct v4l2_format sp = { .type = (sp_type) };				\
++	int err;								\
++										\
++	allegro_mp_to_pix(&sp.fmt.pix, f);					\
++	err = fn(file, fh, &sp);						\
++	if (err)								\
++		return err;							\
++	allegro_pix_to_mp(f, &sp.fmt.pix);					\
++	return 0;								\
++}
++
++ALLEGRO_FMT_MPLANE(allegro_g_fmt_vid_cap, V4L2_BUF_TYPE_VIDEO_CAPTURE)
++ALLEGRO_FMT_MPLANE(allegro_try_fmt_vid_cap, V4L2_BUF_TYPE_VIDEO_CAPTURE)
++ALLEGRO_FMT_MPLANE(allegro_s_fmt_vid_cap, V4L2_BUF_TYPE_VIDEO_CAPTURE)
++ALLEGRO_FMT_MPLANE(allegro_g_fmt_vid_out, V4L2_BUF_TYPE_VIDEO_OUTPUT)
++ALLEGRO_FMT_MPLANE(allegro_try_fmt_vid_out, V4L2_BUF_TYPE_VIDEO_OUTPUT)
++ALLEGRO_FMT_MPLANE(allegro_s_fmt_vid_out, V4L2_BUF_TYPE_VIDEO_OUTPUT)
++
++/*
++ * Crop on the raw (output) queue: the visible rectangle is always the whole frame (the firmware pads to the coded
++ * size internally, see allegro_try_fmt_vid_out). Codec2's V4L2 encoder sets the visible rectangle with
++ * S_SELECTION or S_CROP and fails without either.
++ */
++static int allegro_g_selection(struct file *file, void *fh, struct v4l2_selection *s)
++{
++	struct allegro_channel *channel = file_to_channel(file);
++
++	if (!V4L2_TYPE_IS_OUTPUT(s->type))
++		return -EINVAL;
++
++	switch (s->target) {
++	case V4L2_SEL_TGT_CROP:
++	case V4L2_SEL_TGT_CROP_DEFAULT:
++	case V4L2_SEL_TGT_CROP_BOUNDS:
++		s->r.left = 0;
++		s->r.top = 0;
++		s->r.width = channel->width;
++		s->r.height = channel->height;
++		return 0;
++	default:
++		return -EINVAL;
++	}
++}
++
++static int allegro_s_selection(struct file *file, void *fh, struct v4l2_selection *s)
++{
++	struct allegro_channel *channel = file_to_channel(file);
++
++	if (!V4L2_TYPE_IS_OUTPUT(s->type) || s->target != V4L2_SEL_TGT_CROP)
++		return -EINVAL;
++
++	/* a smaller visible height within the raw (16-line aligned) frame */
++	if (s->r.height >= ALLEGRO_HEIGHT_MIN && s->r.height <= channel->raw_height &&
++	    s->r.height != channel->height) {
++		channel->height = s->r.height;
++		allegro_channel_adjust(channel);
++	}
++
++	s->r.left = 0;
++	s->r.top = 0;
++	s->r.width = channel->width;
++	s->r.height = channel->height;
++	return 0;
++}
++
+ static const struct v4l2_ioctl_ops allegro_ioctl_ops = {
+ 	.vidioc_querycap = allegro_querycap,
+ 	.vidioc_enum_fmt_vid_cap = allegro_enum_fmt_vid,
+@@ -3558,6 +3709,14 @@
+ 	.vidioc_g_fmt_vid_out = allegro_g_fmt_vid_out,
+ 	.vidioc_try_fmt_vid_out = allegro_try_fmt_vid_out,
+ 	.vidioc_s_fmt_vid_out = allegro_s_fmt_vid_out,
++	.vidioc_g_fmt_vid_cap_mplane = allegro_g_fmt_vid_cap_mplane,
++	.vidioc_try_fmt_vid_cap_mplane = allegro_try_fmt_vid_cap_mplane,
++	.vidioc_s_fmt_vid_cap_mplane = allegro_s_fmt_vid_cap_mplane,
++	.vidioc_g_fmt_vid_out_mplane = allegro_g_fmt_vid_out_mplane,
++	.vidioc_try_fmt_vid_out_mplane = allegro_try_fmt_vid_out_mplane,
++	.vidioc_s_fmt_vid_out_mplane = allegro_s_fmt_vid_out_mplane,
++	.vidioc_g_selection = allegro_g_selection,
++	.vidioc_s_selection = allegro_s_selection,
+ 
+ 	.vidioc_create_bufs = v4l2_m2m_ioctl_create_bufs,
+ 	.vidioc_reqbufs = v4l2_m2m_ioctl_reqbufs,
+@@ -3602,7 +3761,7 @@
+ 	video_dev->lock = &dev->lock;
+ 	video_dev->v4l2_dev = &dev->v4l2_dev;
+ 	video_dev->vfl_dir = VFL_DIR_M2M;
+-	video_dev->device_caps = V4L2_CAP_VIDEO_M2M | V4L2_CAP_STREAMING;
++	video_dev->device_caps = V4L2_CAP_VIDEO_M2M_MPLANE | V4L2_CAP_STREAMING;
+ 	video_set_drvdata(video_dev, dev);
+ 
+ 	return video_register_device(video_dev, VFL_TYPE_VIDEO, 0);
+@@ -3632,7 +3791,7 @@
+ 	src_buf = v4l2_m2m_src_buf_remove(channel->fh.m2m_ctx);
+ 	src_buf->sequence = channel->osequence++;
+ 	src_y = vb2_dma_contig_plane_dma_addr(&src_buf->vb2_buf, 0);
+-	src_uv = src_y + (channel->stride * channel->height);
++	src_uv = src_y + (channel->stride * channel->raw_height);
+ 	src_handle = allegro_put_buffer(channel, &channel->source_shadow_list,
+ 					src_buf);
+ 	allegro_mcu_send_encode_frame(dev, channel, src_y, src_uv, src_handle);

@@ -1,0 +1,36 @@
+# minigbm settings (vendor.gralloc.minigbm.backend, vendor.minigbm.debug): read by the mapper inside every graphics
+# client (apps, surfaceflinger, system_server), so not vendor_default_prop (vendor-internal, coredomain may not read)
+vendor.gralloc.		u:object_r:vendor_gralloc_prop:s0 prefix
+vendor.minigbm.		u:object_r:vendor_gralloc_prop:s0 prefix
+# Mesa options (src/util/os_misc.c: each MESA_X / mesa.x option is looked up as debug.mesa.x, vendor.mesa.x, mesa.x)
+# in every GL client: as vendor_default_prop the framework and apps were denied ("Access denied finding property
+# vendor.mesa.glsl.version.override", hundreds of libc warnings per boot, 2026-12-11)
+vendor.mesa.		u:object_r:vendor_mesa_prop:s0 prefix
+# drm_hwcomposer settings (vendor.hwc.drm.preferred_mode, zcu104.mk; patches/external/drm_hwcomposer/0002)
+vendor.hwc.drm.		u:object_r:vendor_hwc_prop:s0 prefix
+# ...and the last lookup, plain mesa.x (default_prop): mediacodec's gbm_mesa ("mesa.gbm.backend", "mesa.gallium.print.
+# options", boot 2026-12-12); a dontaudit hides the avc but not libc's warning
+# Off 2026-12-12: the build refuses non-vendor names here (check_prop_prefix: vendor., ro.vendor., persist.vendor. ...);
+# dontaudit in hal_graphics_allocator_default.te / mediacodec.te instead
+#mesa.			u:object_r:vendor_mesa_prop:s0 prefix
+
+# Build properties that AOSP 17 QPR2's property_contexts does not label (new uuid/sdk_full ones, the odm set of a
+# device without odm): they fell to vendor_default_prop, which the framework and apps may not read (second
+# 2026-12-10 boot: system_server, surfaceflinger, apps denied). Vendor property_contexts may only use vendor_*/odm_*
+# types (check_prop_prefix), so not AOSP's build_vendor_prop/build_odm_prop: own readable type (property.te).
+ro.vendor.build.uuid			u:object_r:vendor_build_extra_prop:s0 exact string
+ro.vendor.build.version.sdk_full	u:object_r:vendor_build_extra_prop:s0 exact string
+# Off: ro.vendor_dlkm.* is outside the names a vendor property_contexts may label (ro.vendor., ro.odm., vendor., ...)
+#ro.vendor_dlkm.build.uuid		u:object_r:build_vendor_prop:s0 exact string
+#ro.vendor_dlkm.build.version.sdk_full	u:object_r:build_vendor_prop:s0 exact string
+ro.odm.build.id				u:object_r:vendor_build_extra_prop:s0 exact string
+ro.odm.build.tags			u:object_r:vendor_build_extra_prop:s0 exact string
+ro.odm.build.type			u:object_r:vendor_build_extra_prop:s0 exact string
+ro.odm.build.uuid			u:object_r:vendor_build_extra_prop:s0 exact string
+ro.odm.build.version.release		u:object_r:vendor_build_extra_prop:s0 exact string
+ro.odm.build.version.release_or_codename	u:object_r:vendor_build_extra_prop:s0 exact string
+ro.odm.build.version.sdk		u:object_r:vendor_build_extra_prop:s0 exact int
+ro.odm.build.version.sdk_full		u:object_r:vendor_build_extra_prop:s0 exact string
+ro.odm.product.cpu.abilist		u:object_r:vendor_build_extra_prop:s0 exact string
+ro.odm.product.cpu.abilist32		u:object_r:vendor_build_extra_prop:s0 exact string
+ro.odm.product.cpu.abilist64		u:object_r:vendor_build_extra_prop:s0 exact string

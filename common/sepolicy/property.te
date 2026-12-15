@@ -1,0 +1,27 @@
+# minigbm settings (property_contexts): set by the vendor (build.prop), read by all graphics clients
+vendor_restricted_prop(vendor_gralloc_prop)
+get_prop({ coredomain -isolated_app_all }, vendor_gralloc_prop)
+get_prop({ hal_graphics_allocator_default hal_graphics_composer_default hal_camera_default }, vendor_gralloc_prop)
+# vendor_init loads them from /vendor/build.prop (PRODUCT_VENDOR_PROPERTIES)
+set_prop(vendor_init, vendor_gralloc_prop)
+
+# Mesa options (property_contexts vendor.mesa.): looked up by every GL/GBM client, set only by the vendor
+vendor_restricted_prop(vendor_mesa_prop)
+get_prop({ coredomain -isolated_app_all }, vendor_mesa_prop)
+get_prop({ hal_graphics_allocator_default hal_graphics_composer_default hal_camera_default mediacodec }, vendor_mesa_prop)
+set_prop(vendor_init, vendor_mesa_prop)
+
+# drm_hwcomposer settings (property_contexts vendor.hwc.drm.): set by the vendor, read by the composer only
+vendor_internal_prop(vendor_hwc_prop)
+get_prop(hal_graphics_composer_default, vendor_hwc_prop)
+set_prop(vendor_init, vendor_hwc_prop)
+
+# Build properties AOSP 17 QPR2 leaves unlabeled (property_contexts): read-only build info, readable by everyone
+vendor_restricted_prop(vendor_build_extra_prop)
+get_prop(domain, vendor_build_extra_prop)
+set_prop(vendor_init, vendor_build_extra_prop)
+
+# Core domains look up names that resolve to vendor_default_prop (e.g. ro.vendor_dlkm.*, which a vendor
+# property_contexts may not relabel); vendor_default_prop is vendor-internal (treble neverallow), so the lookup
+# just finds nothing, the same as an unset property. Keep the log quiet (third 2026-12-10 boot).
+dontaudit coredomain vendor_default_prop:file { getattr map open read };

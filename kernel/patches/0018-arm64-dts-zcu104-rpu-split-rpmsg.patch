@@ -1,0 +1,80 @@
+Subject: arm64: dts: zcu104: RPU in split mode with rpmsg on R5 core 0
+
+Both Cortex-R5F cores as remoteproc (xlnx_r5_remoteproc) in split mode instead of zynqmp.dtsi's lockstep default;
+R5 core 0 with vrings + vdev buffer pool after its firmware region and the APU IPI channel 7 <-> RPU0 mailbox
+(AMD's OpenAMP layout). Used by the ZCU104 RPU service firmware and the vendor.amd.hardware.rpu HAL.
+
+diff --git a/arch/arm64/boot/dts/xilinx/zynqmp-zcu104-revC.dts b/arch/arm64/boot/dts/xilinx/zynqmp-zcu104-revC.dts
+--- a/arch/arm64/boot/dts/xilinx/zynqmp-zcu104-revC.dts
++++ b/arch/arm64/boot/dts/xilinx/zynqmp-zcu104-revC.dts
+@@ -575,3 +575,70 @@
+ 		opp-hz = /bits/ 64 <333333333>;
+ 	};
+ };
++
++/*
++ * RPU: both Cortex-R5F cores as Linux remoteproc in split mode (rproc_split in zynqmp.dtsi; remoteproc0/1).
++ * Core 0 also gets rpmsg: vrings and the vdev buffer pool right after its firmware region (rproc_0_fw_image,
++ * 0x3ed00000 + 256 KB) and an IPI mailbox from APU-side channel 7 (PL0, as AMD's OpenAMP setup; channel 0 stays
++ * with TF-A/PMU) to RPU0 (channel 1). The layout is AMD's OpenAMP default (openamp_echo_test, Vitis 2025.2:
++ * SHARED_MEM_PA 0x3ed40000, IPI_CHN_BITMASK 0x01000000), used by the ZCU104 RPU service firmware.
++ */
++/ {
++	reserved-memory {
++		rpu0vdev0vring0: vdev0vring0@3ed40000 {
++			no-map;
++			reg = <0x0 0x3ed40000 0x0 0x4000>;
++		};
++
++		rpu0vdev0vring1: vdev0vring1@3ed44000 {
++			no-map;
++			reg = <0x0 0x3ed44000 0x0 0x4000>;
++		};
++
++		rpu0vdev0buffer: vdev0buffer@3ed48000 {
++			compatible = "shared-dma-pool";
++			no-map;
++			reg = <0x0 0x3ed48000 0x0 0x100000>;
++		};
++	};
++
++	zynqmp_ipi1: zynqmp-ipi-1 {
++		compatible = "xlnx,zynqmp-ipi-mailbox";
++		interrupt-parent = <&gic>;
++		interrupts = <GIC_SPI 29 IRQ_TYPE_LEVEL_HIGH>;
++		xlnx,ipi-id = <7>;
++		#address-cells = <2>;
++		#size-cells = <2>;
++		ranges;
++
++		/* local = channel 7's buffer (0xff990600), remote = RPU0's buffer slot for channel 7 */
++		ipi_mailbox_rpu0: mailbox@ff990600 {
++			compatible = "xlnx,zynqmp-ipi-dest-mailbox";
++			reg = <0x0 0xff990600 0x0 0x20>,
++			      <0x0 0xff990620 0x0 0x20>,
++			      <0x0 0xff9900c0 0x0 0x20>,
++			      <0x0 0xff9900e0 0x0 0x20>;
++			reg-names = "local_request_region",
++				    "local_response_region",
++				    "remote_request_region",
++				    "remote_response_region";
++			#mbox-cells = <1>;
++			xlnx,ipi-id = <1>;
++		};
++	};
++};
++
++&rproc_lockstep {
++	status = "disabled";
++};
++
++&rproc_split {
++	status = "okay";
++
++	r5f@0 {
++		memory-region = <&rproc_0_fw_image>, <&rpu0vdev0buffer>,
++				<&rpu0vdev0vring0>, <&rpu0vdev0vring1>;
++		mboxes = <&ipi_mailbox_rpu0 0>, <&ipi_mailbox_rpu0 1>;
++		mbox-names = "tx", "rx";
++	};
++};

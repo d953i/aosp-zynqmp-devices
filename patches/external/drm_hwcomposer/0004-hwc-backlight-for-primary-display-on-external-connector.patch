@@ -1,0 +1,36 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] hwc: backlight for the primary display on an external connector
+
+Backlights were only associated with internal connectors (eDP, LVDS, DSI). A board whose only screen is a
+DisplayPort monitor (AMD ZynqMP ZCU104) can control its brightness through DDC/CI (MCCS VCP 0x10) exposed as a
+backlight device (kernel ddcci_dp_bl): associate /sys/class/backlight with the primary display too, and pass its brightness on (SetBrightness() also
+dropped it for external connectors), so it reports DisplayCapability::BRIGHTNESS and Android's brightness setting
+reaches the monitor. Without a backlight
+device nothing changes.
+
+---
+--- a/hwc/HwcDisplay.cpp
++++ b/hwc/HwcDisplay.cpp
+@@ -974,8 +974,9 @@
+     }
+ #endif
+ 
+-    // Attempt to initialize backlight
+-    if (GetPipe().connector->Get()->IsInternal()) {
++    // Attempt to initialize backlight. Also for the primary display on an external connector: a DisplayPort
++    // monitor as the only screen, its brightness through a DDC/CI backlight device (AMD ZynqMP ZCU104).
++    if (GetPipe().connector->Get()->IsInternal() || handle_ == kPrimaryDisplay) {
+       auto backlights = SysfsBacklightController::EnumerateBacklights();
+       for (const auto &name : backlights) {
+         // TODO(seanpaul): logic to associate backlight with connector
+@@ -1948,7 +1949,9 @@
+ }
+ 
+ auto HwcDisplay::SetBrightness(float brightness) -> bool {
+-  if (brightness >= 0.0F && GetPipe().connector->Get()->IsInternal()) {
++  // The primary display's backlight may be on an external connector (see Init()): its brightness counts too
++  if (brightness >= 0.0F &&
++      (GetPipe().connector->Get()->IsInternal() || handle_ == kPrimaryDisplay)) {
+     brightness_ = ColorUtil::ScaleBrightnessIfNeeded(brightness);
+     if (HasBacklight()) {
+       return backlight_controller_->SetBrightness(

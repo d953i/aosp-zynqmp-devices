@@ -1,0 +1,27 @@
+diff --git a/compositor/CompositionPlanner.h b/compositor/CompositionPlanner.h
+index 8a07451..e17373e 100644
+--- a/compositor/CompositionPlanner.h
++++ b/compositor/CompositionPlanner.h
+@@ -109,13 +109,21 @@ class CompositionPlanner {
+       return false;
+     }
+ 
+-    auto get_colorspace = [](const auto& item) {
++    auto get_raw_colorspace = [](const auto& item) {
+       if constexpr (std::is_pointer_v<std::decay_t<decltype(item)>>) {
+         return item->GetLayerData().colorspace;
+       } else {
+         return item.layer->GetLayerData().colorspace;
+       }
+     };
++    // UNKNOWN dataspace (kDefault) is sRGB to Android, the same as BT.709: a layer without a dataspace (status
++    // bar, navigation bar) next to sRGB layers must not flatten every frame to client composition on displays
++    // without a per-plane color pipeline.
++    auto get_colorspace = [&get_raw_colorspace](const auto& item) {
++      const auto cs = get_raw_colorspace(item);
++      using Colorspace = std::decay_t<decltype(cs)>;
++      return cs == Colorspace::kDefault ? Colorspace::kBt709 : cs;
++    };
+ 
+     const auto colorspace = get_colorspace(layers.front());
+     return std::any_of(layers.begin() + 1, layers.end(),

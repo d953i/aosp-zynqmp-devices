@@ -1,0 +1,25 @@
+Subject: arm64: dts: zcu104: SD1 UHS (no no-1-8-v)
+
+OFF (2026-12-10, renamed .patch.off so a17_4_kernel.sh skips it): wrong premise. The ZCU104 level shifter is a
+MAX13035E with fixed 1.8 V (SoC) / 3.3 V (card) rails and no select/direction pins, so the card can never signal at
+1.8 V; on the board Linux failed with "mmc0: error -84 whilst initialising SD card". Kept for reference only.
+
+The ZCU104 SD slot has an SD 3.0 (UHS-capable) level shifter; AMD's DTs keep no-1-8-v, so the card ran at 50 MHz
+high speed (22 MB/s). With the PS SD1 set up as an SD 3.0 slot (FSBL psu_init: SD_CONFIG_REG2 1.8 V capable, level
+shifter controls on MIO 39-42, as AMD's ZCU102 rev1.1) Linux can switch the card to 1.8 V and SDR50/SDR104.
+Applies on top of 0005.
+
+diff --git a/arch/arm64/boot/dts/xilinx/zynqmp-zcu104-revC.dts b/arch/arm64/boot/dts/xilinx/zynqmp-zcu104-revC.dts
+index 3ee8ab224..c032bad2f 100644
+--- a/arch/arm64/boot/dts/xilinx/zynqmp-zcu104-revC.dts
++++ b/arch/arm64/boot/dts/xilinx/zynqmp-zcu104-revC.dts
+@@ -496,7 +496,8 @@ &sata {
+ /* SD1 with level shifter */
+ &sdhci1 {
+ 	status = "okay";
+-	no-1-8-v;
++	/* SD 3.0 slot: the ZCU104 has a UHS-capable level shifter (select/direction on MIO 39-42, set up by the
++	 * FSBL psu_init, a17_5_bootfw_zcu104.sh), so no no-1-8-v: SDR50/SDR104 at 1.8 V instead of 50 MHz */
+ 	pinctrl-names = "default";
+ 	pinctrl-0 = <&pinctrl_sdhci1_default>;
+ 	xlnx,mio-bank = <1>;

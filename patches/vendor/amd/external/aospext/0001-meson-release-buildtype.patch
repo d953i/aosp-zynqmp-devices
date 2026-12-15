@@ -1,0 +1,25 @@
+From: AOSP17 ZCU104 build scripts
+Subject: [PATCH] aospext: build meson projects as release, not debug
+
+aospext passed --buildtype=debug to every meson project it builds. On the ZCU104 that made Mesa (lima GPU driver,
+NIR shader compiler, EGL/GBM: 1023 objects) and minigbm (gralloc, 32 objects) -O0 -g, Mesa also with
+-DMESA_DEBUG=1 (debug checks, asserts, debug_printf on every resource: "E MESA: _lima_resource_create_with_modifiers"
+in logcat). release = -O3, b_ndebug (asserts off), MESA_DEBUG=0.
+
+---
+ aospext_cross_compile.mk | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/aospext_cross_compile.mk b/aospext_cross_compile.mk
+index f66194b..9d1c286 100644
+--- a/aospext_cross_compile.mk
++++ b/aospext_cross_compile.mk
+@@ -48,7 +48,7 @@ $(AOSPEXT_INTERNAL_BUILD_TARGET): MESON_RUST_TARGET  := $(subst arm64,aarch64,$(
+ endif
+
+ $(AOSPEXT_INTERNAL_BUILD_TARGET): MESON_BUILD_ARGUMENTS:=--prefix /vendor --libdir lib$(LIBDIR_SUFFIX) --datadir etc/shared --libexecdir bin \
+-                                                         --sbindir bin --localstatedir=/mnt/var --buildtype=debug $(MESON_BUILD_ARGUMENTS)
++                                                         --sbindir bin --localstatedir=/mnt/var --buildtype=release $(MESON_BUILD_ARGUMENTS)
+
+ # cargo
+ $(AOSPEXT_INTERNAL_BUILD_TARGET): CARGO_RUST_TARGET  := $(subst arm64,aarch64,$(TARGET_$(AOSPEXT_ARCH_PREFIX)ARCH))-linux-android

@@ -1,0 +1,79 @@
+// RPU (2x Cortex-R5F of the ZynqMP) for Android: the vendor.amd.hardware.rpu AIDL HAL over Linux remoteproc +
+// rpmsg, its service, the rpu_tool test client and the R5 core 0 firmware. Kernel side: kernel/zynqmp_android.config
+// (XLNX_R5_REMOTEPROC, RPMSG_VIRTIO/NS/CTRL) and kernel/patches/0018 (split mode, rpmsg on core 0). Enabled by
+// device.mk / BoardConfig.mk in this directory (zcu104). Firmware sources: firmware/ (Vitis 2025.2, see README.md).
+
+aidl_interface {
+    name: "vendor.amd.hardware.rpu",
+    owner: "amd",
+    vendor_available: true,
+    srcs: ["aidl/vendor/amd/hardware/rpu/*.aidl"],
+    local_include_dir: "aidl",
+    stability: "vintf",
+    backend: {
+        cpp: {
+            enabled: false,
+        },
+        // for the RPU Demo app (demo/, platform API: android.os.ServiceManager)
+        java: {
+            enabled: true,
+            platform_apis: true,
+        },
+        ndk: {
+            enabled: true,
+        },
+        rust: {
+            enabled: false,
+        },
+    },
+    // aidl_api/: m vendor.amd.hardware.rpu-freeze-api (2026-12-12)
+    versions_with_info: [
+        {
+            version: "1",
+            imports: [],
+        },
+    ],
+    frozen: true,
+}
+
+cc_defaults {
+    name: "vendor.amd.hardware.rpu-defaults",
+    vendor: true,
+    shared_libs: [
+        "libbase",
+        "libbinder_ndk",
+        "liblog",
+        "vendor.amd.hardware.rpu-V1-ndk",
+    ],
+    cflags: [
+        "-Wall",
+        "-Werror",
+        "-Wextra",
+    ],
+}
+
+cc_binary {
+    name: "vendor.amd.hardware.rpu-service",
+    defaults: ["vendor.amd.hardware.rpu-defaults"],
+    relative_install_path: "hw",
+    srcs: [
+        "Rpu.cpp",
+        "service.cpp",
+    ],
+    init_rc: ["vendor.amd.hardware.rpu-service.rc"],
+    vintf_fragments: ["vendor.amd.hardware.rpu-service.xml"],
+    required: ["zcu104_rpu0.elf"],
+}
+
+cc_binary {
+    name: "rpu_tool",
+    defaults: ["vendor.amd.hardware.rpu-defaults"],
+    srcs: ["rpu_tool.cpp"],
+}
+
+// R5 core 0 firmware (bare metal, OpenAMP rpmsg "rpmsg-raw": "info" + echo), built by firmware/build.ps1
+prebuilt_firmware {
+    name: "zcu104_rpu0.elf",
+    vendor: true,
+    src: "firmware/zcu104_rpu0.elf",
+}

@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-2.0
+config VIDEO_VCU_AL5D
+	tristate "AMD ZynqMP VCU H.264/HEVC decoder (Allegro al5d)"
+	depends on XILINX_VCU && OF && HAS_DMA
+	select DMA_SHARED_BUFFER
+	help
+	  AMD's driver for the decoder MCU of the ZynqMP EV Video Codec Unit (Xilinx/vcu-modules al5d + common):
+	  /dev/allegroDecodeIP for the VCU control software (Xilinx/vcu-ctrl-sw lib_decode), firmware al5d.fw +
+	  al5d_b.fw. DT: "al,al5d" child of the xlnx,vcu node. The encoder stays with the mainline allegro-dvt
+	  driver (VIDEO_ALLEGRO_DVT); both share the VCU interrupt.

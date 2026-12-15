@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- ZynqMP VCU H.264 encoder through the Codec2 V4L2 service (allegro-dvt driver, /dev/video*). Installed as
+     /vendor/etc/media_codecs_c2.xml (Codec2InfoBuilder reads it next to media_codecs.xml) when the build has the VCU
+     (ZCU104_PL=zcu104_vcu). The core does up to 4K60 (VCU setting of the PL design); capped at 1920x1088 for now like the
+     v4l2_codec2 README example.
+     2026-12-13 (user: common DP resolutions for rgba2nv12 too): up to 4096x2160, the VCU's AVC limit, so screen
+     recording / scrcpy work at every display mode the DPSUB drives (3840x2160@30, 2560x1440@60, 1920x1200, 1366x768
+     ...); the PL RGBA -> NV12 engine takes ~8 ms per 3840x2160 frame. 4K needs the CMA headroom of BoardConfig.mk. -->
+<MediaCodecs>
+    <Encoders>
+        <MediaCodec name="c2.v4l2.avc.encoder" type="video/avc">
+            <!-- Off 2026-12-13: 1080p limits
+            <Limit name="size" min="64x64" max="1920x1088" />
+            <Limit name="alignment" value="2x2" />
+            <Limit name="block-size" value="16x16" />
+            <Limit name="blocks-per-second" range="1-244800" />
+            <Limit name="bitrate" range="1-40000000" />
+            <Limit name="concurrent-instances" max="2" />
+            <Limit name="performance-point-1920x1080" range="30-30" />
+            -->
+            <Limit name="size" min="64x64" max="4096x2160" />
+            <Limit name="alignment" value="2x2" />
+            <Limit name="block-size" value="16x16" />
+            <Limit name="blocks-per-second" range="1-972000" />
+            <Limit name="bitrate" range="1-100000000" />
+            <Limit name="concurrent-instances" max="2" />
+            <Limit name="performance-point-1920x1080" range="60-60" />
+            <Limit name="performance-point-3840x2160" range="30-30" />
+            <Attribute name="hardware-accelerated" />
+        </MediaCodec>
+    </Encoders>
+</MediaCodecs>

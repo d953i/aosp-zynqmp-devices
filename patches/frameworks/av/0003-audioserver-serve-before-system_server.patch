@@ -1,0 +1,56 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] audioserver: serve before system_server is up
+
+audioserver published media.audio_flinger and media.audio_policy only after AudioPolicyService had registered
+its UidPolicy and SensorPrivacyPolicy, which wait for system_server's activity and sensor_privacy services:
+~12 s after audioserver started on the AMD ZynqMP ZCU104 (registered at ~24 s of boot). And until system_server
+populated the native permission controller, every permission check failed with an error, which rejected even
+plain playback (getOutputForAttr: "NPC::checkPermission: controller never populated by system_server").
+- AudioPolicyService::onFirstRef(): register both policies from a thread; until then they report defaults.
+- NativePermissionController::checkPermission(): not populated yet -> denied (false) instead of an error.
+Native clients (the boot animation's sound) can play from when the audio HAL is up.
+
+---
+--- a/media/libaudiopermission/NativePermissionController.cpp
++++ b/media/libaudiopermission/NativePermissionController.cpp
+@@ -202,9 +202,11 @@
+         ALOGV_IF(!ret, "%s: missing %d for %u", __func__, static_cast<int>(perm), uid);
+         return ret;
+     } else {
+-        return unexpectedExceptionCode(
+-                Status::EX_ILLEGAL_STATE,
+-                "NPC::checkPermission: controller never populated by system_server");
++        // Not populated by system_server yet (audioserver now starts serving before it): nobody holds a
++        // permission yet. Denying instead of failing lets plain playback (e.g. the boot animation) through;
++        // whatever needs a permission still waits for system_server.
++        ALOGV("%s: controller not populated yet, %d denied for %u", __func__, static_cast<int>(perm), uid);
++        return false;
+     }
+ }
+ 
+--- a/services/audiopolicy/service/AudioPolicyService.cpp
++++ b/services/audiopolicy/service/AudioPolicyService.cpp
+@@ -21,6 +21,7 @@
+ #include <stdint.h>
+ #include <algorithm>
+ #include <sys/time.h>
++#include <thread>
+ #include <dlfcn.h>
+ 
+ #include <audio_utils/clock.h>
+@@ -350,8 +351,13 @@
+         mUidPolicy = uidPolicy;
+         mSensorPrivacyPolicy = sensorPrivacyPolicy;
+     }
+-    uidPolicy->registerSelf();
+-    sensorPrivacyPolicy->registerSelf();
++    // Both wait for system_server services (activity, sensor_privacy): registered from a thread, so audioserver
++    // publishes media.audio_flinger / media.audio_policy without waiting for system_server (AMD ZynqMP ZCU104:
++    // ~12 s earlier, the boot animation's sound). Until then the policies report their defaults (no app runs yet).
++    std::thread([uidPolicy, sensorPrivacyPolicy]() {
++        uidPolicy->registerSelf();
++        sensorPrivacyPolicy->registerSelf();
++    }).detach();
+ 
+     // Create spatializer if supported
+     if (mAudioPolicyManager != nullptr) {

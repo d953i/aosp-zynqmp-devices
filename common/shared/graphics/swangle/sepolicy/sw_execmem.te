@@ -1,0 +1,5 @@
+# SwiftShader JIT needs executable memory (as Cuttlefish / dragonboard swangle)
+allow bootanim self:process execmem;
+allow surfaceflinger self:process execmem;
+allow system_server self:process execmem;
+allow zygote self:process execmem;

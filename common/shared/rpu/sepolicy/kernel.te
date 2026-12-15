@@ -1,0 +1,5 @@
+# remoteproc loads the R5 firmware (/vendor/firmware/zcu104_rpu0.elf, plain vendor_file in AOSP 17) when the RPU HAL
+# starts a core. The kernel checks firmware_load against the file's label at that point; the Allegro VCU firmware in
+# the same directory loads at driver probe, before the policy is loaded, so it never needed this.
+# Board 2026-12-13: avc denied { firmware_load } scontext=kernel tcontext=vendor_file tclass=system -> boot failed.
+allow kernel vendor_file:system firmware_load;

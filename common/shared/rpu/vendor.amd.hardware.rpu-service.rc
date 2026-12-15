@@ -1,0 +1,12 @@
+# RPU HAL (shared/rpu): runs as system; the remoteproc control attributes are root-only in sysfs.
+# remoteproc0/1 = R5 core 0/1 (xlnx_r5_remoteproc, split mode), probed at kernel boot.
+on post-fs-data
+    chown system system /sys/class/remoteproc/remoteproc0/state
+    chown system system /sys/class/remoteproc/remoteproc0/firmware
+    chown system system /sys/class/remoteproc/remoteproc1/state
+    chown system system /sys/class/remoteproc/remoteproc1/firmware
+
+service vendor.rpu-hal /vendor/bin/hw/vendor.amd.hardware.rpu-service
+    class hal
+    user system
+    group system

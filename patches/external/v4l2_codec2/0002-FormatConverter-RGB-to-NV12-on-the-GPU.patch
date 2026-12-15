@@ -1,0 +1,574 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] FormatConverter: RGB(A) to NV12 on the GPU
+
+The encoder input of screenrecord/scrcpy (mirror display, RGBA) was converted to NV12 on the CPU: ~20 ms of all four
+A53 cores per 1280x720 frame on the AMD ZynqMP ZCU104 (0001's banded NEON copy), competing with the UI. The
+TRD's PL multi-scaler has no 32-bit RGB input. GpuYuvConverter renders Y (R8) and UV (GR88) straight into the
+NV12 block's dma-buf with GLES 2.0 (lima can render R8/RG88), BT.601 limited range as libyuv's ABGRToNV12.
+Input EGLImages cached by dma-buf inode, output targets per pool block. Falls back to the CPU per frame on any
+failure, off after repeated failures. Off by default (on: vendor.v4l2_codec2.gpu_convert=1) until verified on the
+board; the codec service seccomp policy needs sched_setaffinity for Mesa.
+
+---
+--- /dev/null
++++ b/common/include/v4l2_codec2/common/GpuYuvConverter.h
+@@ -0,0 +1,84 @@
++// Copyright 2026 AMD ZynqMP AOSP port. Use of this source code is governed by a BSD-style license that can
++// be found in the LICENSE file.
++
++#ifndef ANDROID_V4L2_CODEC2_COMMON_GPU_YUV_CONVERTER_H
++#define ANDROID_V4L2_CODEC2_COMMON_GPU_YUV_CONVERTER_H
++
++#include <sys/types.h>
++
++#include <map>
++#include <memory>
++
++#include <C2Buffer.h>
++#include <EGL/egl.h>
++#include <EGL/eglext.h>
++#include <GLES2/gl2.h>
++#include <GLES2/gl2ext.h>
++#include <ui/Size.h>
++#include <utils/StrongPointer.h>
++
++namespace android {
++
++class GraphicBuffer;
++
++// RGBA_8888 (also IMPLEMENTATION_DEFINED backed by RGBA) -> NV12 on the GPU (GLES 2.0): the Y plane and the
++// interleaved UV plane of the output block are imported as R8 and GR88 dma-buf EGLImages and rendered into,
++// with libyuv's BT.601 limited range coefficients (as ABGRToNV12). For SoCs whose CPU is too slow for the
++// per-frame conversion (AMD ZynqMP: four A53, ~20 ms per 1280x720 frame on all cores) and a GPU that can render
++// R8/RG88 (Mali-400 lima). Off by default until verified on the board: vendor.v4l2_codec2.gpu_convert=1.
++class GpuYuvConverter {
++public:
++    static std::unique_ptr<GpuYuvConverter> create();
++    ~GpuYuvConverter();
++
++    // Converts the visible |size| of |input| into the NV12 |output| block. false: not done (the caller
++    // converts on the CPU); after repeated failures the converter disables itself.
++    bool convert(const C2ConstGraphicBlock& input, C2GraphicBlock& output, const ui::Size& size);
++    bool enabled() const { return mEnabled; }
++
++private:
++    struct InputImage {
++        sp<GraphicBuffer> buffer;
++        EGLImageKHR image = EGL_NO_IMAGE_KHR;
++        GLuint texture = 0;
++        uint64_t lastUse = 0;
++    };
++    struct OutputTarget {
++        EGLImageKHR imageY = EGL_NO_IMAGE_KHR;
++        EGLImageKHR imageUV = EGL_NO_IMAGE_KHR;
++        GLuint rbY = 0, rbUV = 0;
++        GLuint fboY = 0, fboUV = 0;
++    };
++
++    GpuYuvConverter() = default;
++    bool initEgl();
++    bool makeCurrent();
++    GLuint buildProgram(const char* fragment);
++    InputImage* importInput(const C2ConstGraphicBlock& input);
++    OutputTarget* importOutput(C2GraphicBlock& output, const ui::Size& size);
++    void releaseInput(InputImage& in);
++    void releaseOutput(OutputTarget& out);
++    void fail(const char* what);
++
++    bool mEnabled = true;
++    int mFailures = 0;
++    uint64_t mFrame = 0;
++
++    EGLDisplay mDisplay = EGL_NO_DISPLAY;
++    EGLContext mContext = EGL_NO_CONTEXT;
++    EGLSurface mSurface = EGL_NO_SURFACE;
++    GLuint mProgramY = 0, mProgramUV = 0;
++    GLuint mVbo = 0;
++
++    PFNEGLCREATEIMAGEKHRPROC mCreateImage = nullptr;
++    PFNEGLDESTROYIMAGEKHRPROC mDestroyImage = nullptr;
++    PFNGLEGLIMAGETARGETTEXTURE2DOESPROC mImageTargetTexture = nullptr;
++    PFNGLEGLIMAGETARGETRENDERBUFFERSTORAGEOESPROC mImageTargetRenderbuffer = nullptr;
++
++    std::map<ino_t, InputImage> mInputs;               // by dma-buf inode
++    std::map<const void*, OutputTarget> mOutputs;     // by output block (the converter's own pool)
++};
++
++}  // namespace android
++
++#endif  // ANDROID_V4L2_CODEC2_COMMON_GPU_YUV_CONVERTER_H
+--- /dev/null
++++ b/common/GpuYuvConverter.cpp
+@@ -0,0 +1,371 @@
++// Copyright 2026 AMD ZynqMP AOSP port. Use of this source code is governed by a BSD-style license that can
++// be found in the LICENSE file.
++
++//#define LOG_NDEBUG 0
++#define ATRACE_TAG ATRACE_TAG_VIDEO
++#define LOG_TAG "GpuYuvConverter"
++
++#include <v4l2_codec2/common/GpuYuvConverter.h>
++
++#include <sys/stat.h>
++
++#include <C2AllocatorGralloc.h>
++#include <cutils/properties.h>
++#include <ui/GraphicBuffer.h>
++#include <utils/Log.h>
++#include <utils/Trace.h>
++
++namespace android {
++
++namespace {
++
++constexpr uint32_t fourcc(char a, char b, char c, char d) {
++    return static_cast<uint32_t>(a) | (static_cast<uint32_t>(b) << 8) | (static_cast<uint32_t>(c) << 16) |
++           (static_cast<uint32_t>(d) << 24);
++}
++constexpr uint32_t kDrmFormatR8 = fourcc('R', '8', ' ', ' ');
++constexpr uint32_t kDrmFormatGR88 = fourcc('G', 'R', '8', '8');  // byte 0 R (= U), byte 1 G (= V)
++
++constexpr int kMaxFailures = 8;
++constexpr size_t kMaxInputs = 12;
++
++const char kVertexShader[] =
++        "attribute vec2 pos;\n"
++        "varying vec2 uv;\n"
++        "void main() {\n"
++        "  uv = pos * 0.5 + 0.5;\n"
++        "  gl_Position = vec4(pos, 0.0, 1.0);\n"
++        "}\n";
++
++// libyuv RGBToY / RGBToU / RGBToV (BT.601 limited range), as ABGRToNV12 on the CPU path.
++// Memory row 0 is texture t = 0 and framebuffer y = 0 for EGLImages, so no flip.
++const char kFragmentY[] =
++        "#extension GL_OES_EGL_image_external : require\n"
++        "precision mediump float;\n"
++        "uniform samplerExternalOES tex;\n"
++        "varying vec2 uv;\n"
++        "void main() {\n"
++        "  vec3 c = texture2D(tex, uv).rgb;\n"
++        "  float y = dot(c, vec3(0.2578125, 0.50390625, 0.09765625)) + 0.0627451;\n"
++        "  gl_FragColor = vec4(y, 0.0, 0.0, 1.0);\n"
++        "}\n";
++
++// Half resolution: uv lands on the corner shared by a 2x2 block, GL_LINEAR averages the four pixels.
++const char kFragmentUV[] =
++        "#extension GL_OES_EGL_image_external : require\n"
++        "precision mediump float;\n"
++        "uniform samplerExternalOES tex;\n"
++        "varying vec2 uv;\n"
++        "void main() {\n"
++        "  vec3 c = texture2D(tex, uv).rgb;\n"
++        "  float u = dot(c, vec3(-0.1484375, -0.2890625, 0.4375)) + 0.5019608;\n"
++        "  float v = dot(c, vec3(0.4375, -0.3671875, -0.0703125)) + 0.5019608;\n"
++        "  gl_FragColor = vec4(u, v, 0.0, 1.0);\n"
++        "}\n";
++
++GLuint compileShader(GLenum type, const char* src) {
++    GLuint s = glCreateShader(type);
++    glShaderSource(s, 1, &src, nullptr);
++    glCompileShader(s);
++    GLint ok = 0;
++    glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
++    if (!ok) {
++        char log[512] = {};
++        glGetShaderInfoLog(s, sizeof(log), nullptr, log);
++        ALOGE("shader compile failed: %s", log);
++        glDeleteShader(s);
++        return 0;
++    }
++    return s;
++}
++
++}  // namespace
++
++// static
++std::unique_ptr<GpuYuvConverter> GpuYuvConverter::create() {
++    if (!property_get_bool("vendor.v4l2_codec2.gpu_convert", false)) {
++        ALOGI("GPU RGB->NV12 conversion off (on: vendor.v4l2_codec2.gpu_convert=1)");
++        return nullptr;
++    }
++    return std::unique_ptr<GpuYuvConverter>(new GpuYuvConverter);
++}
++
++GpuYuvConverter::~GpuYuvConverter() {
++    if (mDisplay == EGL_NO_DISPLAY) return;
++    if (makeCurrent()) {
++        for (auto& [ino, in] : mInputs) releaseInput(in);
++        for (auto& [key, out] : mOutputs) releaseOutput(out);
++        if (mProgramY) glDeleteProgram(mProgramY);
++        if (mProgramUV) glDeleteProgram(mProgramUV);
++        if (mVbo) glDeleteBuffers(1, &mVbo);
++    }
++    eglMakeCurrent(mDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
++    if (mSurface != EGL_NO_SURFACE) eglDestroySurface(mDisplay, mSurface);
++    if (mContext != EGL_NO_CONTEXT) eglDestroyContext(mDisplay, mContext);
++}
++
++void GpuYuvConverter::fail(const char* what) {
++    ALOGW("GPU conversion failed (%s), CPU path for this frame (EGL 0x%x, GL 0x%x)", what, eglGetError(),
++          glGetError());
++    if (++mFailures >= kMaxFailures) {
++        ALOGE("GPU conversion failed %d times: off, CPU conversion from now on", mFailures);
++        mEnabled = false;
++    }
++}
++
++bool GpuYuvConverter::initEgl() {
++    mDisplay = eglGetDisplay(EGL_DEFAULT_DISPLAY);
++    if (mDisplay == EGL_NO_DISPLAY || !eglInitialize(mDisplay, nullptr, nullptr)) return false;
++
++    const EGLint configAttribs[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_SURFACE_TYPE,
++                                    EGL_PBUFFER_BIT,     EGL_RED_SIZE,       8,
++                                    EGL_GREEN_SIZE,      8,                  EGL_BLUE_SIZE,
++                                    8,                   EGL_NONE};
++    EGLConfig config;
++    EGLint numConfigs = 0;
++    if (!eglChooseConfig(mDisplay, configAttribs, &config, 1, &numConfigs) || numConfigs < 1) return false;
++    const EGLint contextAttribs[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
++    mContext = eglCreateContext(mDisplay, config, EGL_NO_CONTEXT, contextAttribs);
++    if (mContext == EGL_NO_CONTEXT) return false;
++    const EGLint pbufferAttribs[] = {EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE};
++    mSurface = eglCreatePbufferSurface(mDisplay, config, pbufferAttribs);
++    if (mSurface == EGL_NO_SURFACE || !makeCurrent()) return false;
++
++    mCreateImage = reinterpret_cast<PFNEGLCREATEIMAGEKHRPROC>(eglGetProcAddress("eglCreateImageKHR"));
++    mDestroyImage = reinterpret_cast<PFNEGLDESTROYIMAGEKHRPROC>(eglGetProcAddress("eglDestroyImageKHR"));
++    mImageTargetTexture = reinterpret_cast<PFNGLEGLIMAGETARGETTEXTURE2DOESPROC>(
++            eglGetProcAddress("glEGLImageTargetTexture2DOES"));
++    mImageTargetRenderbuffer = reinterpret_cast<PFNGLEGLIMAGETARGETRENDERBUFFERSTORAGEOESPROC>(
++            eglGetProcAddress("glEGLImageTargetRenderbufferStorageOES"));
++    if (!mCreateImage || !mDestroyImage || !mImageTargetTexture || !mImageTargetRenderbuffer) return false;
++
++    mProgramY = buildProgram(kFragmentY);
++    mProgramUV = buildProgram(kFragmentUV);
++    if (!mProgramY || !mProgramUV) return false;
++
++    const GLfloat quad[] = {-1.f, -1.f, 1.f, -1.f, -1.f, 1.f, 1.f, 1.f};
++    glGenBuffers(1, &mVbo);
++    glBindBuffer(GL_ARRAY_BUFFER, mVbo);
++    glBufferData(GL_ARRAY_BUFFER, sizeof(quad), quad, GL_STATIC_DRAW);
++    glDisable(GL_BLEND);
++    glDisable(GL_DEPTH_TEST);
++    glDisable(GL_DITHER);
++    ALOGI("GPU RGB->NV12 conversion ready (%s)", reinterpret_cast<const char*>(glGetString(GL_RENDERER)));
++    return true;
++}
++
++bool GpuYuvConverter::makeCurrent() {
++    if (eglGetCurrentContext() == mContext) return true;
++    return eglMakeCurrent(mDisplay, mSurface, mSurface, mContext);
++}
++
++GLuint GpuYuvConverter::buildProgram(const char* fragment) {
++    GLuint vs = compileShader(GL_VERTEX_SHADER, kVertexShader);
++    GLuint fs = compileShader(GL_FRAGMENT_SHADER, fragment);
++    if (!vs || !fs) return 0;
++    GLuint p = glCreateProgram();
++    glAttachShader(p, vs);
++    glAttachShader(p, fs);
++    glBindAttribLocation(p, 0, "pos");
++    glLinkProgram(p);
++    glDeleteShader(vs);
++    glDeleteShader(fs);
++    GLint ok = 0;
++    glGetProgramiv(p, GL_LINK_STATUS, &ok);
++    if (!ok) {
++        glDeleteProgram(p);
++        return 0;
++    }
++    glUseProgram(p);
++    glUniform1i(glGetUniformLocation(p, "tex"), 0);
++    return p;
++}
++
++void GpuYuvConverter::releaseInput(InputImage& in) {
++    if (in.texture) glDeleteTextures(1, &in.texture);
++    if (in.image != EGL_NO_IMAGE_KHR) mDestroyImage(mDisplay, in.image);
++    in = InputImage();
++}
++
++void GpuYuvConverter::releaseOutput(OutputTarget& out) {
++    if (out.fboY) glDeleteFramebuffers(1, &out.fboY);
++    if (out.fboUV) glDeleteFramebuffers(1, &out.fboUV);
++    if (out.rbY) glDeleteRenderbuffers(1, &out.rbY);
++    if (out.rbUV) glDeleteRenderbuffers(1, &out.rbUV);
++    if (out.imageY != EGL_NO_IMAGE_KHR) mDestroyImage(mDisplay, out.imageY);
++    if (out.imageUV != EGL_NO_IMAGE_KHR) mDestroyImage(mDisplay, out.imageUV);
++    out = OutputTarget();
++}
++
++GpuYuvConverter::InputImage* GpuYuvConverter::importInput(const C2ConstGraphicBlock& input) {
++    native_handle_t* handle = UnwrapNativeCodec2GrallocHandle(input.handle());
++    if (!handle) return nullptr;
++    struct stat st = {};
++    const bool haveIno = handle->numFds > 0 && fstat(handle->data[0], &st) == 0;
++    if (haveIno) {
++        auto it = mInputs.find(st.st_ino);
++        if (it != mInputs.end()) {
++            native_handle_delete(handle);
++            it->second.lastUse = mFrame;
++            return &it->second;
++        }
++    }
++
++    uint32_t width, height, format, stride, igbpSlot, generation;
++    uint64_t usage, igbpId;
++    _UnwrapNativeCodec2GrallocMetadata(input.handle(), &width, &height, &format, &usage, &stride,
++                                       &generation, &igbpId, &igbpSlot);
++    InputImage in;
++    in.buffer = new GraphicBuffer(handle, GraphicBuffer::CLONE_HANDLE, width, height, format, 1, usage,
++                                  stride);
++    native_handle_delete(handle);
++    if (in.buffer->initCheck() != OK) return nullptr;
++
++    const EGLint attribs[] = {EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE};
++    in.image = mCreateImage(mDisplay, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID,
++                            static_cast<EGLClientBuffer>(in.buffer->getNativeBuffer()), attribs);
++    if (in.image == EGL_NO_IMAGE_KHR) return nullptr;
++    glGenTextures(1, &in.texture);
++    glBindTexture(GL_TEXTURE_EXTERNAL_OES, in.texture);
++    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++    mImageTargetTexture(GL_TEXTURE_EXTERNAL_OES, static_cast<GLeglImageOES>(in.image));
++    in.lastUse = mFrame;
++    ALOGV("imported input %ux%u format %u", width, height, format);
++
++    if (!haveIno) {
++        static InputImage uncached;  // no inode: no cache, replaced every frame
++        releaseInput(uncached);
++        uncached = std::move(in);
++        return &uncached;
++    }
++    if (mInputs.size() >= kMaxInputs) {  // drop the least recently used
++        auto lru = mInputs.begin();
++        for (auto it = mInputs.begin(); it != mInputs.end(); ++it)
++            if (it->second.lastUse < lru->second.lastUse) lru = it;
++        releaseInput(lru->second);
++        mInputs.erase(lru);
++    }
++    return &(mInputs[st.st_ino] = std::move(in));
++}
++
++GpuYuvConverter::OutputTarget* GpuYuvConverter::importOutput(C2GraphicBlock& output,
++                                                             const ui::Size& size) {
++    auto it = mOutputs.find(&output);
++    if (it != mOutputs.end()) return &it->second;
++
++    // Plane layout once per block (the converter's own pool): offsets and strides from a mapping.
++    int strideY, strideUV;
++    ptrdiff_t offsetUV;
++    {
++        C2GraphicView view = output.map().get();
++        if (view.error() != C2_OK) return nullptr;
++        const C2PlanarLayout layout = view.layout();
++        strideY = layout.planes[C2PlanarLayout::PLANE_Y].rowInc;
++        strideUV = layout.planes[C2PlanarLayout::PLANE_U].rowInc;
++        offsetUV = view.data()[C2PlanarLayout::PLANE_U] - view.data()[C2PlanarLayout::PLANE_Y];
++        if (view.data()[C2PlanarLayout::PLANE_V] != view.data()[C2PlanarLayout::PLANE_U] + 1 || offsetUV <= 0) {
++            ALOGE("output block is not NV12 (U %p V %p)", view.data()[C2PlanarLayout::PLANE_U],
++                  view.data()[C2PlanarLayout::PLANE_V]);
++            return nullptr;
++        }
++    }
++    native_handle_t* handle = UnwrapNativeCodec2GrallocHandle(output.handle());
++    if (!handle || handle->numFds < 1) return nullptr;
++    const int fd = handle->data[0];
++
++    OutputTarget out;
++    const EGLint attrY[] = {EGL_WIDTH, size.width, EGL_HEIGHT, size.height,
++                            EGL_LINUX_DRM_FOURCC_EXT, static_cast<EGLint>(kDrmFormatR8),
++                            EGL_DMA_BUF_PLANE0_FD_EXT, fd, EGL_DMA_BUF_PLANE0_OFFSET_EXT, 0,
++                            EGL_DMA_BUF_PLANE0_PITCH_EXT, strideY, EGL_NONE};
++    const EGLint attrUV[] = {EGL_WIDTH, size.width / 2, EGL_HEIGHT, size.height / 2,
++                             EGL_LINUX_DRM_FOURCC_EXT, static_cast<EGLint>(kDrmFormatGR88),
++                             EGL_DMA_BUF_PLANE0_FD_EXT, fd, EGL_DMA_BUF_PLANE0_OFFSET_EXT,
++                             static_cast<EGLint>(offsetUV), EGL_DMA_BUF_PLANE0_PITCH_EXT, strideUV,
++                             EGL_NONE};
++    out.imageY = mCreateImage(mDisplay, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, nullptr, attrY);
++    out.imageUV = mCreateImage(mDisplay, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, nullptr, attrUV);
++    native_handle_delete(handle);
++    if (out.imageY == EGL_NO_IMAGE_KHR || out.imageUV == EGL_NO_IMAGE_KHR) {
++        releaseOutput(out);
++        return nullptr;
++    }
++    const EGLImageKHR images[2] = {out.imageY, out.imageUV};
++    GLuint* rbs[2] = {&out.rbY, &out.rbUV};
++    GLuint* fbos[2] = {&out.fboY, &out.fboUV};
++    for (int i = 0; i < 2; i++) {
++        glGenRenderbuffers(1, rbs[i]);
++        glBindRenderbuffer(GL_RENDERBUFFER, *rbs[i]);
++        mImageTargetRenderbuffer(GL_RENDERBUFFER, static_cast<GLeglImageOES>(images[i]));
++        glGenFramebuffers(1, fbos[i]);
++        glBindFramebuffer(GL_FRAMEBUFFER, *fbos[i]);
++        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, *rbs[i]);
++        const GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
++        if (status != GL_FRAMEBUFFER_COMPLETE) {
++            ALOGE("output %s framebuffer incomplete (0x%x)", i ? "UV" : "Y", status);
++            releaseOutput(out);
++            return nullptr;
++        }
++    }
++    ALOGI("output block %p: NV12 %dx%d, Y stride %d, UV offset %td stride %d", &output, size.width,
++          size.height, strideY, offsetUV, strideUV);
++    return &(mOutputs[&output] = out);
++}
++
++bool GpuYuvConverter::convert(const C2ConstGraphicBlock& input, C2GraphicBlock& output,
++                              const ui::Size& size) {
++    ATRACE_CALL();
++    if (!mEnabled) return false;
++    if (mDisplay == EGL_NO_DISPLAY && !initEgl()) {
++        ALOGE("EGL/GLES setup failed (EGL 0x%x): CPU conversion", eglGetError());
++        mEnabled = false;
++        return false;
++    }
++    if (!makeCurrent()) {
++        fail("eglMakeCurrent");
++        return false;
++    }
++    mFrame++;
++    InputImage* in = importInput(input);
++    if (!in) {
++        fail("input import");
++        return false;
++    }
++    OutputTarget* out = importOutput(output, size);
++    if (!out) {
++        fail("output import");
++        return false;
++    }
++
++    glActiveTexture(GL_TEXTURE0);
++    glBindTexture(GL_TEXTURE_EXTERNAL_OES, in->texture);
++    glBindBuffer(GL_ARRAY_BUFFER, mVbo);
++    glEnableVertexAttribArray(0);
++    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
++
++    glBindFramebuffer(GL_FRAMEBUFFER, out->fboY);
++    glViewport(0, 0, size.width, size.height);
++    glUseProgram(mProgramY);
++    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
++
++    glBindFramebuffer(GL_FRAMEBUFFER, out->fboUV);
++    glViewport(0, 0, size.width / 2, size.height / 2);
++    glUseProgram(mProgramUV);
++    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
++
++    // The encoder reads the block right after this returns.
++    glFinish();
++    const GLenum err = glGetError();
++    if (err != GL_NO_ERROR) {
++        ALOGW("GL error 0x%x", err);
++        fail("draw");
++        return false;
++    }
++    mFailures = 0;
++    return true;
++}
++
++}  // namespace android
+--- a/common/Android.bp
++++ b/common/Android.bp
+@@ -19,6 +19,7 @@
+         "Common.cpp",
+         "EncodeHelpers.cpp",
+         "FormatConverter.cpp",
++        "GpuYuvConverter.cpp",
+         "Fourcc.cpp",
+         "H264.cpp",
+         "H264NalParser.cpp",
+@@ -35,6 +36,8 @@
+     shared_libs: [
+         "libchrome",
+         "libcutils",
++        "libEGL",
++        "libGLESv2",
+         "liblog",
+         "libstagefright_foundation",
+         "libui",
+--- a/common/include/v4l2_codec2/common/FormatConverter.h
++++ b/common/include/v4l2_codec2/common/FormatConverter.h
+@@ -18,6 +18,7 @@
+ namespace android {
+ 
+ class GraphicBuffer;
++class GpuYuvConverter;  // GpuYuvConverter.h (EGL/GLES) only in FormatConverter.cpp
+ 
+ // ImplDefinedToRGBXMap can provide the layout for RGB-backed IMPLEMENTATION_DEFINED format case,
+ // which will be failed to map by C2AllocationGralloc::map(). When the instance is created, it will
+@@ -44,7 +45,7 @@
+ 
+ class FormatConverter {
+ public:
+-    ~FormatConverter() = default;
++    ~FormatConverter();  // out of line: std::unique_ptr<GpuYuvConverter> needs the complete type
+ 
+     FormatConverter(const FormatConverter&) = delete;
+     FormatConverter& operator=(const FormatConverter&) = delete;
+@@ -106,6 +107,9 @@
+     std::unique_ptr<uint8_t[]> mTempPlaneU;
+     std::unique_ptr<uint8_t[]> mTempPlaneV;
+ 
++    // RGB(A) -> NV12 on the GPU (AMD ZynqMP), nullptr: CPU only.
++    std::unique_ptr<GpuYuvConverter> mGpu;
++
+     // The output pixel format.
+     VideoPixelFormat mOutFormat = VideoPixelFormat::UNKNOWN;
+     // The video frame visible size.
+--- a/common/FormatConverter.cpp
++++ b/common/FormatConverter.cpp
+@@ -7,6 +7,7 @@
+ #define LOG_TAG "FormatConverter"
+ 
+ #include <v4l2_codec2/common/FormatConverter.h>
++#include <v4l2_codec2/common/GpuYuvConverter.h>
+ 
+ #include <inttypes.h>
+ #include <string.h>
+@@ -160,6 +161,8 @@
+             new ImplDefinedToRGBXMap(std::move(buf), addr, rowInc));
+ }
+ 
++FormatConverter::~FormatConverter() = default;
++
+ // static
+ std::unique_ptr<FormatConverter> FormatConverter::create(VideoPixelFormat outFormat,
+                                                          const ui::Size& visibleSize,
+@@ -201,6 +204,9 @@
+         return status;
+     }
+ 
++    // AMD ZynqMP: RGB(A) -> NV12 on the GPU first (GpuYuvConverter), the CPU conversion as fallback
++    if (mOutFormat == VideoPixelFormat::NV12) mGpu = GpuYuvConverter::create();
++
+     return C2_OK;
+ }
+ 
+@@ -249,6 +255,23 @@
+     const C2GraphicView& inputView = inputBlock.map().get();
+     C2PlanarLayout inputLayout = inputView.layout();
+ 
++    // AMD ZynqMP: RGB(A) input (also IMPLEMENTATION_DEFINED backed by RGBA, the mirror display of
++    // screenrecord/scrcpy) to NV12 on the GPU: ~20 ms of all four A53 cores per 1280x720 frame on the
++    // CPU path below. That path stays the fallback; the GPU path is off unless vendor.v4l2_codec2.gpu_convert=1.
++    if (mGpu && mGpu->enabled() && mOutFormat == VideoPixelFormat::NV12 &&
++        (inputLayout.type == C2PlanarLayout::TYPE_RGB ||
++         static_cast<uint32_t>(inputLayout.type) == 0u) &&
++        isReady()) {
++        BlockEntry* entry = mAvailableQueue.front();
++        if (mGpu->convert(inputBlock, *entry->mBlock, mVisibleSize)) {
++            entry->mAssociatedFrameIndex = frameIndex;
++            mAvailableQueue.pop();
++            *convertedBlock = entry->mBlock->share(C2Rect(mVisibleSize.width, mVisibleSize.height),
++                                                   C2Fence());
++            return C2_OK;
++        }
++    }
++
+     // Determine the input buffer pixel format.
+     VideoPixelFormat inputFormat = VideoPixelFormat::UNKNOWN;
+     std::unique_ptr<ImplDefinedToRGBXMap> idMap;

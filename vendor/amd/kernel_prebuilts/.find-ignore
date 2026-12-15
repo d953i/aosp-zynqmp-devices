@@ -1,0 +1,3 @@
+# Soong's file finder skips a directory that holds a .find-ignore file: the kernel's toolchain (rust-toolchain,
+# clang-tools from Google's kernel manifest) is used only by a17_4_kernel.sh; rust-toolchain has an Android.bp of its
+# own that must not reach Soong (copied in by a17_3_prep_device.sh)

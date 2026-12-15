@@ -1,0 +1,19 @@
+--- a/drivers/gpu/drm/Kconfig
++++ b/drivers/gpu/drm/Kconfig
+@@ -386,6 +386,8 @@
+
+ source "drivers/gpu/drm/xlnx_pl/Kconfig"
+
++source "drivers/gpu/drm/pl_compositor/Kconfig"
++
+ source "drivers/gpu/drm/gud/Kconfig"
+
+ source "drivers/gpu/drm/sitronix/Kconfig"
+--- a/drivers/gpu/drm/Makefile
++++ b/drivers/gpu/drm/Makefile
+@@ -229,4 +229,5 @@
+ obj-$(CONFIG_DRM_TIDSS) += tidss/
+ obj-y			+= xlnx/
+ obj-y			+= xlnx_pl/
++obj-$(CONFIG_DRM_PL_COMPOSITOR) += pl_compositor/
+ obj-y			+= gud/

@@ -1,0 +1,53 @@
+# Shared memory on AOSP 17 (vendor API 202604) is memfd, not ashmem (TARGET_RESTRICTS_ASHMEM_USAGE), but AOSP 17
+# QPR2's policy does not enable the memfd_class capability, so its new memfd_file rules do not apply: memfds are
+# plain files labeled tmpfs (creator without a tmpfs_domain, e.g. the audio/power HAL FMQs "memfd:MessageQueue") or
+# <creator>_tmpfs (2026-12-10 boot log).
+allow {
+  audioserver
+  hal_audio_default
+  hal_power_default
+  mediaswcodec
+  system_server
+  appdomain
+  -isolated_app_all
+  # V4L2 Codec2 service (VCU encoder): bufferpool2 FMQ "memfd:MessageQueue", ftruncate needs write (2026-12-11
+  # screenrecord: "Failed to fetch linear block (error: 19)" = C2_NO_INIT after the FMQ failed)
+  mediacodec
+} tmpfs:file { getattr map read write };
+allow { audioserver mediaswcodec } system_server_tmpfs:file { getattr map read write };
+allow mediaswcodec appdomain_tmpfs:file { getattr map read write };
+
+# The power HAL (ADPF hint-session channels) and audio HAL hand their FMQ memfds to apps. Apps run with MLS
+# categories (s0:cN,cM), so writing an s0 object needs an mlstrustedobject type: give the HALs their own memfd types
+# (as AOSP does for the allocator) and mark those (second 2026-12-10 boot: platform_app write on tmpfs denied).
+type hal_power_default_tmpfs, file_type, mlstrustedobject;
+tmpfs_domain(hal_power_default)
+type hal_audio_default_tmpfs, file_type, mlstrustedobject;
+tmpfs_domain(hal_audio_default)
+allow {
+  appdomain
+  -isolated_app_all
+  system_server
+  audioserver
+  mediaswcodec
+} { hal_power_default_tmpfs hal_audio_default_tmpfs }:file { getattr map read write };
+
+# Platform creators without a tmpfs_domain (mediaswcodec: Codec2 FMQs) leave plain tmpfs memfds, and apps write
+# them (third 2026-12-10 boot: SystemUI ".vorbis.decoder" thread, UI sounds), blocked by the MLS constraint. A
+# vendor type for a platform domain's memfds is not possible, so mark tmpfs itself (memfd_class would label these
+# by creator, but AOSP 17 QPR2's policy leaves it off).
+typeattribute tmpfs mlstrustedobject;
+
+# AudioTrack/AudioRecord control blocks: audioserver allocates them in its own memfds (audioserver_tmpfs) and the
+# client maps them. Without this every client track failed (2026-12-13 with the DisplayPort audio card: system_server
+# "createTrack_l(0): Could not get control block", SoundPool touch sounds error NO_INIT; avc read write
+# audioserver_tmpfs). Apps run with MLS categories: the type must be an mlstrustedobject, as tmpfs above.
+allow {
+  system_server
+  appdomain
+  -isolated_app_all
+  mediaserver
+  # boot sound (OpenSL ES AudioTrack in bootanimation, patches/frameworks/base/0004)
+  bootanim
+} audioserver_tmpfs:file { getattr map read write };
+typeattribute audioserver_tmpfs mlstrustedobject;
