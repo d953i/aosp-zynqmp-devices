@@ -65,6 +65,20 @@ elif [ -d $DV ]; then
     echo "video demo: player OK in $DV/prebuilt"
 fi
 
+# Google Chrome (device/amd/common/shared/apps/google_chrome/README.md): Google's APK is not in any repository (no
+# redistribution). CHROME_APK=<arm64 standalone APK> puts it into the module; without one there (prebuilt/
+# GoogleChrome.apk) the image is built without Chrome.
+GC=$AOSP/device/amd/common/shared/apps/google_chrome/prebuilt
+if [ -n "$CHROME_APK" ]; then
+    [ -f "$CHROME_APK" ] || { echo "CHROME_APK: no file $CHROME_APK"; exit 1; }
+    mkdir -p $GC && cp -f "$CHROME_APK" $GC/GoogleChrome.apk
+fi
+if [ -f $GC/GoogleChrome.apk ]; then
+    echo "Google Chrome: $(sha256sum < $GC/GoogleChrome.apk | cut -c1-16)... in $GC"
+else
+    echo "Google Chrome: no APK (CHROME_APK=<path>), the image is built without it"
+fi
+
 # Patched projects start clean on every run: back to the revision repo synced them to ($REPO_LREV, the manifest
 # revision), local commits and changes and untracked files dropped, then every patch applied again. So a changed or
 # new patch is picked up, and a rerun never meets half-applied state.

@@ -22,13 +22,27 @@ puts this repository at `device/amd` in the AOSP tree, next to:
 5. [Put it on the board](#5-put-it-on-the-board): [SD card](#51-sd-card), [M.2 SATA SSD](#52-m2-sata-ssd),
    [updates](#53-updates)
 6. [Using the board](#6-using-the-board)
-7. [Repository layout](#7-repository-layout)
-8. [Licences](#8-licences)
+7. [Limitations](#7-limitations)
+8. [Repository layout](#8-repository-layout)
+9. [Licences](#9-licences)
 
 ## 1. Features
 
 Android 17 QPR2 on Google's Android common kernel 6.18, SELinux enforcing, with the ZynqMP's hardware put to work:
 video encode and decode in the VCU, display composition in the PL, the Cortex-R5F cores as an Android service.
+
+### Supported configurations
+
+One Android product (`zcu104`) for every configuration; the configuration picks the PL (FPGA) design that BOOT.BIN
+loads and the device tree that matches it (`ZCU104_PL` in `scripts/zcu104_pl.conf`, see [Build](#4-build)).
+
+| Configuration | `ZCU104_PL=` | Status | What you get |
+|---|---|---|---|
+| **zcu104_vcu** | `zcu104_vcu` (default) | supported | Everything below: VCU H.264 encoder and H.264/HEVC decoder in MediaCodec, 8-plane PL display compositor, PL RGBA->NV12 converter. Prebuilt design included (`bootfw/xsa/zcu104_vcu.xsa`, bitstream also in `bitstreams/`), no PL pins and no PL DDR: any stock ZCU104. |
+| **zcu104** (CPU only) | empty | supported | The processing system only, no bitstream: Android on the A53s, Mali-400 composition, DisplayPort with audio and brightness, R5F, EEPROM, Ethernet, USB, SATA. No hardware video codecs (software codecs only), no PL compositor. For bring-up, or as the base for your own PL design. |
+| **zcu104_trd** | | coming soon | AMD's ZCU104 VCU HDMI targeted reference design: HDMI 2.0 input (capture as a camera) and HDMI 2.0 output (a second display) next to DisplayPort, with the VCU. Needs the TRD's design files from AMD (login). |
+
+Every configuration has the same Android, kernel, boot flow, R5F and EEPROM support; only the PL hardware differs.
 
 ### Platform
 
@@ -55,12 +69,12 @@ video encode and decode in the VCU, display composition in the PL, the Cortex-R5
 
 | Hardware | Android |
 |---|---|
-| **DisplayPort** (PS DPSUB) | every mode in the monitor's EDID, 1280x720 by default; drm_hwcomposer on the PL compositor's planes |
+| **DisplayPort** (PS DPSUB) | every mode in the monitor's EDID, 1280x720 by default; drm_hwcomposer on the PL compositor's planes (zcu104_vcu) |
 | **DisplayPort audio** | the monitor's speakers are Android's audio output |
 | **Monitor brightness** | Android's brightness slider sets the monitor's luminance over DDC/CI (kernel backlight driver) |
 | **GPU** | Mali-400 MP2 with Mesa lima (OpenGL ES 2.0), GloDroid's minigbm gralloc |
-| **VCU encoder** | H.264 in MediaCodec (`c2.v4l2.avc.encoder`), fed by the PL RGBA->NV12 converter: screen recording, scrcpy |
-| **VCU decoder** | H.264 / HEVC in MediaCodec (`c2.vcu.avc.decoder`, `c2.vcu.hevc.decoder`), 8-bit 4:2:0, zero-copy, bit-exact |
+| **VCU encoder** (zcu104_vcu) | H.264 in MediaCodec (`c2.v4l2.avc.encoder`), fed by the PL RGBA->NV12 converter: screen recording, scrcpy |
+| **VCU decoder** (zcu104_vcu) | H.264 / HEVC in MediaCodec (`c2.vcu.avc.decoder`, `c2.vcu.hevc.decoder`), 8-bit 4:2:0, zero-copy, bit-exact |
 | **Cortex-R5F** | both cores as remoteproc, core 0 with rpmsg firmware, AIDL HAL `vendor.amd.hardware.rpu` |
 | **Board EEPROM** | board serial number as the Android serial number (`adb devices`, Settings); AIDL HAL `vendor.amd.hardware.eeprom` |
 | **Ethernet** | GEM3 1 Gbit/s, DHCP; MAC address from the board EEPROM; adb over TCP |
@@ -80,19 +94,25 @@ DDR: it runs on any stock ZCU104.
   frame, instead of a GPU pass per frame.
 - **VCU** (Allegro DVT encoder + AMD al5d decoder), its firmware in the image.
 
-Decoder speed, frames shown by the player on the 1280x720 screen:
+Video decoding, CPU only (Android's software decoders on the four A53s) vs CPU + PL (the VCU), frames per second:
 
-| Clip | Frames/s |
-|---|---|
-| H.264 720p30 | 30 |
-| HEVC 1080p30 | 30 |
-| H.264 1080p60 | 40 |
+| Clip | CPU only: decoded | CPU + PL: decoded | CPU + PL: shown by the player |
+|---|---|---|---|
+| H.264 720p30 (demo clip) | 24 (below real time) | 62 | 30 (full rate) |
+| HEVC 1080p30 (demo clip) | 12 (below real time) | 35 | 30 (full rate) |
+| H.264 1080p60 | | | 40 |
+
+"Decoded": `c2dec_test <clip> - <decoder>`, decoding as fast as possible, each frame copied to CPU memory (that copy
+limits the VCU figures; the VCU alone decodes 1080p60 at ~175 frames/s). "Shown": frames the player put on the
+screen (SurfaceFlinger), with zero-copy output. On a CPU-only image the player has only the software decoders, so
+both demo clips stutter there.
 
 ### Apps and tools in the image
 
 | What | |
 |---|---|
 | **Video demo** | [Next Player](https://github.com/anilbeesetti/nextplayer) and two Big Buck Bunny clips with sound (H.264 720p30, HEVC 1080p30) in `Movies/Demo`, decoded by the VCU |
+| **Google Chrome** | optional: preinstalled when you give the build its APK (`CHROME_APK=`, see below); not included, Google does not allow redistributing it |
 | **RpuDemo** | app for the Cortex-R5F: start/stop the core, rpmsg round trip (~1 ms), counting primes on the R5 next to the same code in Java on an A53 |
 | **`rpu_tool`** | R5 cores from the shell: status, start, stop, info, send, ping |
 | **`eeprom_tool`** | board ID and the EEPROM's free area from the shell |
@@ -168,8 +188,11 @@ Each step prints its progress, keeps a log in `out_amd_zcu104/` and stops with a
 Options (environment variables, e.g. `JOBS=8 ./a17_6_build.sh zcu104`):
 - `JOBS=<n>`: parallel jobs (kernel default 4, AOSP build default all cores).
 - `ToolsPath=<Vivado 2025.2 folder>` for `a17_5`.
-- PL design: `zcu104_pl.conf` in this folder (`ZCU104_PL=zcu104_vcu` or empty for no PL design). After changing it
-  run `a17_4` to `a17_7` again and flash **all** images: BOOT.BIN (bitstream) and the device tree must match, the PL
+- `CHROME_APK=<path>` for `a17_3`: Google Chrome preinstalled in the image, from an arm64 standalone APK you
+  downloaded yourself (`common/shared/apps/google_chrome/README.md` says which one and how to check it).
+- Configuration ([Supported configurations](#supported-configurations)): `ZCU104_PL` in `zcu104_pl.conf` in this
+  folder (`zcu104_vcu`, the default, or empty for CPU only), or as a variable (`ZCU104_PL= ./a17_4_kernel.sh zcu104`,
+  the same for `a17_5`). After changing it run `a17_4` to `a17_7` again and flash **all** images: BOOT.BIN (bitstream) and the device tree must match, the PL
   nodes hang the bus without the bitstream.
 
 ## 5. Put it on the board
@@ -247,7 +270,34 @@ Every writer fills slots a and b with the same images, so U-Boot can fall back t
   or `scrcpy --tcpip=<board ip>`.
 - **R5 cores**: `rpu_tool` (userdebug) and the RpuDemo app; firmware in `common/shared/rpu/firmware`.
 
-## 7. Repository layout
+## 7. Limitations
+
+- **No USB device mode:** the ZCU104's USB 3.0 port is wired as a host only (the same on the Kria KV260), so the
+  board cannot be a USB device for a PC: adb and fastboot run over Ethernet (`adb connect <board ip>:5555`, fastboot
+  over UDP in U-Boot), not over a USB cable. A Wi-Fi dongle on a USB host port could carry adb too, but the image has
+  no Wi-Fi support yet (USB Wi-Fi drivers, Android Wi-Fi HAL).
+- **No Wi-Fi, Bluetooth or cellular** on the board itself; Ethernet is the only network.
+- **GPU:** the Mali-400 MP2 supports OpenGL ES 2.0 only (no ES 3.x, no Vulkan). Apps that need more fall back to
+  software rendering (WebView, Chrome) or do not start.
+- **Boot:** the ZynqMP boot ROM cannot boot from SATA: BOOT.BIN is always on the microSD card, also when Android
+  runs from the SSD. The SD card runs at 50 MHz (3.3 V, ~22 MB/s): Android is noticeably faster from the SSD.
+- **VCU decoder:** 8-bit 4:2:0 only (no 10-bit), no resolution change within a stream. 1080p60 is shown at ~40
+  frames/s on the 1280x720 screen (the Mali-400 scaling the NV12 frames is the likely limit). Zero-copy is chosen
+  per stream: a player that changes its output surface during playback, or hands over buffers the VCU cannot use
+  later in a stream, ends that stream's decoding instead of falling back to the copy. The kernel driver does not
+  yet reject non-contiguous buffers (Android's gralloc buffers are contiguous, so players are not affected).
+- **VCU encoder:** H.264 only in Android (no HEVC encoder component yet).
+- **Kernel:** Google's Android common kernel with the ZynqMP drivers built in, one Image, no loadable modules: not
+  a GKI build (ZynqMP has no GKI support), so vendor kernel modules cannot be added without rebuilding the kernel.
+- **Board EEPROM:** writing the free area (from 0x100) through the HAL is not tested yet; without a board EEPROM
+  the serial number comes from the device DNA (also not tested yet, the ZCU104 has an EEPROM).
+- **Updates:** A/B slots with fastboot, no OTA updates (no Virtual A/B).
+- **Build host:** the AOSP build needs ~4 GB of RAM per job: with 64 GB use `JOBS=14` or fewer, more jobs run out
+  of memory.
+- **Boards:** ZCU104 only for now; Kria KV260 and the HDMI configuration (`zcu104_trd`) are coming.
+- **userdebug builds:** this is a development image (adb root, test tools in the image, SELinux enforcing), not a
+  hardened release.
+## 8. Repository layout
 
 Products and board files at the top, everything else next to them.
 
@@ -258,10 +308,11 @@ Products and board files at the top, everything else next to them.
 | `vendor/amd/` | board files copied into the tree's `vendor/amd` by step 2 (kernel/dtb hookup, VCU firmware) |
 | `kernel/` | kernel config fragment (`zynqmp_android.config`), added files (`files/`), patches (`patches/`) |
 | `bootfw/` | U-Boot config fragment and patches, the zcu104_vcu XSA (`xsa/`) |
+| `bitstreams/` | prebuilt bitstreams (`zcu104_vcu.bit`, the same as in the XSA): the one BOOT.BIN gets by default |
 | `patches/<project>/` | patches on AOSP / GloDroid projects (drm_hwcomposer, Mesa, v4l2_codec2, frameworks, minigbm) |
 | `scripts/` | build steps `a17_*.sh`, PL design switch `zcu104_pl.conf`, flashing (`fastboot/`), SD card tools (`sdcard/`) |
 
-## 8. Licences
+## 9. Licences
 
 Dual-licensed (SPDX `CERN-OHL-S-2.0 OR LicenseRef-Commercial`): the CERN Open Hardware Licence Version 2 - Strongly
 Reciprocal ([LICENSE](LICENSE)), free for any use, products included, as long as the complete source of those

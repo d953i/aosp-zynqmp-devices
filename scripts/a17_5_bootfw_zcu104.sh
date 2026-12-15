@@ -19,9 +19,9 @@
 # Usage: device/amd/scripts/a17_5_bootfw_zcu104.sh [target, default zcu104]
 #        (env: AOSP, default the tree this script is in; XSA overrides ZCU104_PL_XSA; ToolsPath, default
 #        /tools/2025.2/Vivado)
-# PL design (zcu104_pl.conf, ZCU104_PL; the environment overrides it): ZCU104_PL=zcu104_vcu takes psu_init AND the
-# bitstream from the XSA and the FSBL loads the PL; empty = only its psu_init, no bitstream (PS only). The kernel's
-# dtb must match (a17_4 with the same setting).
+# PL design (zcu104_pl.conf, ZCU104_PL; the environment overrides it): ZCU104_PL=zcu104_vcu takes psu_init from the
+# XSA and the bitstream from bitstreams/zcu104_vcu.bit (else the XSA's; ZCU104_PL_BIT=<file>: another one), and the
+# FSBL loads the PL; empty = only its psu_init, no bitstream (PS only). The kernel's dtb must match (a17_4, same setting).
 
 set -e
 SRC=$(cd $(dirname $0); pwd)
@@ -85,9 +85,20 @@ unzip -q -o $XSA -d $B/xsa
 [ -f $B/xsa/psu_init.c ] || { echo "no psu_init.c in $XSA"; exit 1; }
 BIT=
 if [ -n "$ZCU104_PL" ]; then
-    BIT=$(ls $B/xsa/*.bit 2>/dev/null | head -1)
-    [ -n "$BIT" ] || { echo "ZCU104_PL=$ZCU104_PL: no bitstream in $XSA (write_hw_platform -include_bit)"; exit 1; }
-    echo "PL bitstream: $(basename $BIT) ($(stat -c %s $BIT) bytes)"
+    # the prebuilt bitstream of the design (bitstreams/<ZCU104_PL>.bit, next to this script or one folder up) by
+    # default, else the one inside the XSA; ZCU104_PL_BIT=<file> picks another one
+    XBIT=$(ls $B/xsa/*.bit 2>/dev/null | head -1)
+    for b in "$ZCU104_PL_BIT" $SRC/bitstreams/$ZCU104_PL.bit $SRC/../bitstreams/$ZCU104_PL.bit; do
+        [ -n "$b" ] && [ -f "$b" ] && { BIT=$(readlink -f $b); break; }
+    done
+    [ -n "$ZCU104_PL_BIT" ] && [ "$BIT" != "$(readlink -f $ZCU104_PL_BIT)" ] && { echo "no ZCU104_PL_BIT $ZCU104_PL_BIT"; exit 1; }
+    BIT=${BIT:-$XBIT}
+    [ -n "$BIT" ] || { echo "ZCU104_PL=$ZCU104_PL: no bitstream in bitstreams/ or in $XSA (write_hw_platform -include_bit)"; exit 1; }
+    echo "PL bitstream: $BIT ($(stat -c %s $BIT) bytes)"
+    # psu_init comes from the XSA: a bitstream of another build may not match its PL clocks and interfaces
+    if [ -n "$XBIT" ] && [ "$BIT" != "$XBIT" ] && ! cmp -s $BIT $XBIT; then
+        echo "WARNING: $BIT is not the bitstream inside $XSA (psu_init is from that XSA: same build?)"
+    fi
 fi
 
 echo "Building PMU firmware..."
