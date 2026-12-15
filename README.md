@@ -46,26 +46,39 @@ Host: Ubuntu 24.04, ~400 GB free disk, 32 GB+ RAM. AMD Vivado/Vitis 2025.2 (for 
 bootgen, default `/tools/2025.2/Vivado`, `ToolsPath=` to change).
 
 ```
-mkdir -p ~/bin && curl -sSf https://storage.googleapis.com/git-repo-downloads/repo > ~/bin/repo && chmod a+x ~/bin/repo
+mkdir -p ~/bin
+curl -sSf https://storage.googleapis.com/git-repo-downloads/repo > ~/bin/repo
+chmod a+x ~/bin/repo
+export PATH=~/bin:$PATH
 mkdir ~/aosp17_zynqmp && cd ~/aosp17_zynqmp
-~/bin/repo init -u https://github.com/d953i/mpsoc-manifest -b zynqmp-android17-qpr2 --depth=1
-~/bin/repo sync -c -j6 --no-tags --no-clone-bundle
+repo init -u https://github.com/d953i/mpsoc-manifest -b zynqmp-android17-qpr2 --depth=1
+repo sync -c -j6 --no-tags --no-clone-bundle
 ```
 
-Then, from the tree's top folder:
+Then the steps, in order (they work from any folder and find the tree themselves):
 
-| # | Command | Result |
-|---|---------|--------|
-| 1 | `device/amd/scripts/a17_1_host_setup.sh` | apt packages, repo >= 2.74, Python venv `.venv` (meson, ninja, mako) |
-| 2 | `device/amd/scripts/a17_3_prep_device.sh` | `vendor/amd` files, GloDroid + our patches applied |
-| 3 | `device/amd/scripts/a17_4_kernel.sh zcu104` | kernel Image + dtb in `vendor/amd/zcu104/kernel` |
-| 4 | `device/amd/scripts/a17_5_bootfw_zcu104.sh zcu104` | `vendor/amd/zcu104/bootfw/BOOT.BIN` |
-| 5 | `device/amd/scripts/a17_6_build.sh zcu104` | AOSP build in `out_amd_zcu104` (~2 h the first time) |
-| 6 | `device/amd/scripts/a17_7_sd_images.sh zcu104` | `out_amd_zcu104/deploy` (images, flash scripts), `out_amd_zcu104/sdcard` (SD card package) |
+```
+cd ~/aosp17_zynqmp/device/amd/scripts
+./a17_1_host_setup.sh
+./a17_3_prep_device.sh
+./a17_4_kernel.sh zcu104
+./a17_5_bootfw_zcu104.sh zcu104
+./a17_6_build.sh zcu104
+./a17_7_sd_images.sh zcu104
+```
 
-Steps 2-6 print their progress, stop with a message when something fails and keep a log in `out_amd_zcu104`.
-After changing `scripts/zcu104_pl.conf` run steps 3-6 again and flash all images (BOOT.BIN and the device tree must
-match).
+| Step | Result |
+|------|--------|
+| `a17_1_host_setup.sh` | apt packages, repo >= 2.74, Python venv `.venv` (meson, ninja, mako) |
+| `a17_3_prep_device.sh` | `vendor/amd` files, GloDroid + our patches applied |
+| `a17_4_kernel.sh` | kernel Image + dtb in `vendor/amd/zcu104/kernel` |
+| `a17_5_bootfw_zcu104.sh` | `vendor/amd/zcu104/bootfw/BOOT.BIN` |
+| `a17_6_build.sh` | AOSP build in `out_amd_zcu104` (~2 h the first time) |
+| `a17_7_sd_images.sh` | `out_amd_zcu104/deploy` (images, flash scripts), `out_amd_zcu104/sdcard` (SD card package) |
+
+The steps print their progress, stop with a message when something fails and keep a log in `out_amd_zcu104`.
+After changing `zcu104_pl.conf` (same folder) run `a17_4` to `a17_7` again and flash all images (BOOT.BIN and the
+device tree must match).
 
 ## Flash
 
