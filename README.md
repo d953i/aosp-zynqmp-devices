@@ -8,7 +8,7 @@ puts this repository at `device/amd` of the AOSP tree, next to:
 
 | Tree path | What |
 |---|---|
-| `vendor/amd/kernel_common` | Google's Android common kernel android17-6.18 (Android 17 accepts only 6.18 kernels) |
+| `vendor/amd/kernel_common` | Google's Android common kernel android17-6.18 |
 | `vendor/amd/kernel_prebuilts/*` | the kernel's Rust toolchain, bindgen and pahole pins |
 | `vendor/amd/bootloader/*` | AMD `xilinx_v2026.2` FSBL/PMU firmware (embeddedsw), TF-A, U-Boot |
 | `vendor/amd/external/*` | GloDroid's graphics stack: aospext (Mesa lima for the Mali-400 MP2 via meson), minigbm |
