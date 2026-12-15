@@ -80,6 +80,14 @@ Console: ZCU104 USB-UART (FT4232H interface B), 115200 8N1. adb: `adb connect <b
 
 ## Licences
 
-Our files: see each file's header (Apache-2.0 for Android files, GPL-2.0 for kernel files). Third-party binaries:
+Dual-licensed (SPDX `CERN-OHL-S-2.0 OR LicenseRef-Commercial`): the CERN Open Hardware Licence Version 2 - Strongly
+Reciprocal ([LICENSE](LICENSE)), free for any use, products included, as long as the complete source of those
+products is published under the same licence; or a commercial licence for products whose design stays closed
+([COMMERCIAL.md](COMMERCIAL.md)).
+
+Files with a licence notice of their own keep that licence (Apache-2.0 for Android files, GPL-2.0 for kernel files), and
+patches are under the licence of the project they change.
+
+Third-party binaries:
 VCU firmware (`vendor/amd/common/firmware/vcu`, Allegro DVT / AMD licence files next to them). The zcu104_vcu XSA
 contains AMD IP (VCU, Zynq UltraScale+ PS configuration).
