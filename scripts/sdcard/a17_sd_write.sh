@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 # Write the AOSP 17 SD-card image in this folder (*_a17_sd.img.zip from a17_sd_image.sh) to an SD card on Linux.
 #   sudo ./a17_sd_write.sh               list removable/USB/MMC disks, ask which one to write
 #   sudo ./a17_sd_write.sh /dev/sdX      write that card (still asks to confirm unless -y)

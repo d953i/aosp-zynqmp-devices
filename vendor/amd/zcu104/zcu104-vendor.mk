@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 #
 # ZCU104 board blobs: kernel.
 #

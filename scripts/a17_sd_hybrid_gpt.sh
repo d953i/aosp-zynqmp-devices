@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 # ZCU104 dual-boot SD: add a GPT (same sectors and partition numbers as the MBR layout) + hybrid MBR.
 # MBR slot 1 = FAT BOOT (boot ROM), slot 2 = Ubuntu, slot 3 = 0xEE protective (LBA 1..2047), slot 4 empty.
 # GPT: 1 boot, 2 ubuntu, 4 userdata, 5 system, 6 cache (no 3, as the MBR extended partition had).

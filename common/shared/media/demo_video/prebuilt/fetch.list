@@ -1,0 +1,4 @@
+# Prebuilt files of the video demo: <sha256> <file name here> <URL>. a17_3_prep_device.sh uses the file here when
+# its sha256 matches, else downloads it (cache: ~/.cache/zynqmp_demo_video). Next Player: sha256 as published by
+# GitHub for the release.
+8e1d88a9f5e0c25aa10cf9a72b30a8055bc9ddaf5ed7234086fd848e62ce1c37 nextplayer-arm64-v8a.apk https://github.com/anilbeesetti/nextplayer/releases/download/v0.21.0/nextplayer-v0.21.0-arm64-v8a.apk

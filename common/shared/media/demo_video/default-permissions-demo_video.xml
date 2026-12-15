@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Next Player (device/amd/common/shared/media/demo_video): list and play the videos without a permission dialog.
+     The user can still revoke it (fixed="false"). -->
+<exceptions>
+    <exception package="dev.anilbeesetti.nextplayer">
+        <permission name="android.permission.READ_MEDIA_VIDEO" fixed="false"/>
+    </exception>
+</exceptions>

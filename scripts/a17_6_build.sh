@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 # Build an AMD AOSP 17 target (lunch product): a17_6_build.sh [target] [release] [variant] [extra m args...]
 #   default zcu104 cp4a userdebug; JOBS (default the CPU count)
 # Output on the terminal and in out_amd_<target>/a17_build.log (BUILD_RC=<rc> at the end; exit status 0 = success).

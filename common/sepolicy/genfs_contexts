@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 # AMD ZynqMP sysfs labels (2026-12-10, from the boot-log denials)
 # Mali-400 (lima): libdrm/Mesa/minigbm read the GPU's uevent in every graphics client
 genfscon sysfs /devices/platform/axi/fd4b0000.gpu u:object_r:sysfs_gpu:s0

@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 # GloDroid minigbm (aospext *_gd), as GloDroid common/graphics
 /vendor/bin/hw/android\.hardware\.graphics\.allocator-service\.minigbm_gd	u:object_r:hal_graphics_allocator_default_exec:s0
 /vendor/lib(64)?/libminigbm_gralloc_gd\.so				u:object_r:same_process_hal_file:s0

@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 # Write the AOSP 17 SD-card image in this folder (*_a17_sd.img.zip from a17_sd_image.sh) to an SD card on Windows.
 # Easiest: double-click write_sd_windows.cmd next to this file (asks for Administrator rights, then for the card).
 # Or, in an Administrator PowerShell (Windows PowerShell 5.1 or PowerShell 7):

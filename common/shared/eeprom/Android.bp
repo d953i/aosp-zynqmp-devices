@@ -1,0 +1,70 @@
+// Board ID EEPROM for Android: the vendor.amd.hardware.eeprom AIDL HAL over the kernel's at24 driver
+// (CONFIG_EEPROM_AT24, kernel/zynqmp_android.config), its service and the eeprom_tool test client. Enabled by
+// device.mk / BoardConfig.mk in this directory (zcu104). See README.md.
+
+aidl_interface {
+    name: "vendor.amd.hardware.eeprom",
+    owner: "amd",
+    vendor_available: true,
+    srcs: ["aidl/vendor/amd/hardware/eeprom/*.aidl"],
+    local_include_dir: "aidl",
+    stability: "vintf",
+    backend: {
+        cpp: {
+            enabled: false,
+        },
+        // for platform apps (android.os.ServiceManager)
+        java: {
+            enabled: true,
+            platform_apis: true,
+        },
+        ndk: {
+            enabled: true,
+        },
+        rust: {
+            enabled: false,
+        },
+    },
+    // aidl_api/: m vendor.amd.hardware.eeprom-freeze-api (2026-12-15)
+    versions_with_info: [
+        {
+            version: "1",
+            imports: [],
+        },
+    ],
+    frozen: true,
+}
+
+cc_defaults {
+    name: "vendor.amd.hardware.eeprom-defaults",
+    vendor: true,
+    shared_libs: [
+        "libbase",
+        "libbinder_ndk",
+        "liblog",
+        "vendor.amd.hardware.eeprom-V1-ndk",
+    ],
+    cflags: [
+        "-Wall",
+        "-Werror",
+        "-Wextra",
+    ],
+}
+
+cc_binary {
+    name: "vendor.amd.hardware.eeprom-service",
+    defaults: ["vendor.amd.hardware.eeprom-defaults"],
+    relative_install_path: "hw",
+    srcs: [
+        "Eeprom.cpp",
+        "service.cpp",
+    ],
+    init_rc: ["vendor.amd.hardware.eeprom-service.rc"],
+    vintf_fragments: ["vendor.amd.hardware.eeprom-service.xml"],
+}
+
+cc_binary {
+    name: "eeprom_tool",
+    defaults: ["vendor.amd.hardware.eeprom-defaults"],
+    srcs: ["eeprom_tool.cpp"],
+}

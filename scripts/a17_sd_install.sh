@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 # Install AOSP 17 on the ZCU104 dual-boot card (user 2026-12-08: replaces Android 8.1, keeps Ubuntu; real A/B).
 # Run with sudo from the board's Ubuntu (root = /dev/mmcblk0p2):  sudo ./a17_sd_install.sh <dir from a17_7_sd_images.sh>
 #

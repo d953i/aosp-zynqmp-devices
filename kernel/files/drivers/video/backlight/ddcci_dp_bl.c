@@ -8,8 +8,10 @@
  * when the display comes up): with the monitor's VCP 0x10 maximum and value if it answers within the probe, else with
  * the MCCS default 0-100 while a background query reads the value once it answers. Writes are coalesced and sent at
  * most every DDCCI_GAP_MS (DDC/CI needs ~50 ms between messages), so dragging a brightness slider never blocks.
+ * Only VCP 0x10 is used (the darkest step is the monitor's own luminance 0): dimming further with the R/G/B video
+ * gains was tried and dropped (2026-12-15: three Sets per step are slow and the colour steps show on screen).
  *
- * Claude 2026-12-13
+ * Claude 2026-12-13, Set timing 2026-12-15
  */
 
 #include <linux/backlight.h>
@@ -27,6 +29,9 @@
 #define DDCCI_REPLY_XOR		0x50	/* checksum seed of display replies (virtual host address) */
 #define VCP_LUMINANCE		0x10
 #define DDCCI_GAP_MS		50	/* minimum time between DDC/CI messages */
+#define DDCCI_SET_GAP_MS	120	/* after a Set VCP: the LG FHD drops a Set 50 ms after a Set (100 ms works) */
+#define DDCCI_BUSY_GAP_MS	200	/* the LG answers a Get within ~120 ms of a Set with a null message (busy) */
+#define DDCCI_GET_TRIES		3	/* Get requests while the display answers with a null message */
 #define DDCCI_REPLY_MS		40	/* display processing time before a reply can be read */
 #define DDCCI_PROBE_TRIES	5
 
@@ -38,6 +43,7 @@ struct ddcci_bl {
 	struct delayed_work query_work;	/* reads the monitor's value when the probe could not */
 	int query_left;
 	unsigned long last_msg;		/* jiffies of the last message */
+	unsigned int gap_ms;		/* time the last message needs before the next one */
 	int pending;			/* brightness to send, -1: none */
 };
 
@@ -46,7 +52,7 @@ struct ddcci_bl {
 
 static void ddcci_wait_gap(struct ddcci_bl *d)
 {
-	unsigned long next = d->last_msg + msecs_to_jiffies(DDCCI_GAP_MS);
+	unsigned long next = d->last_msg + msecs_to_jiffies(d->gap_ms);
 
 	if (time_before(jiffies, next))
 		msleep(jiffies_to_msecs(next - jiffies));
@@ -68,6 +74,7 @@ static int ddcci_send(struct ddcci_bl *d, const u8 *payload, int len)
 	ddcci_wait_gap(d);
 	ret = i2c_master_send(d->client, buf, len + 3);
 	d->last_msg = jiffies;
+	d->gap_ms = payload[0] == 0x03 ? DDCCI_SET_GAP_MS : DDCCI_GAP_MS;
 	return ret == len + 3 ? 0 : (ret < 0 ? ret : -EIO);
 }
 
@@ -76,21 +83,31 @@ static int ddcci_get_vcp(struct ddcci_bl *d, u8 code, int *max, int *cur)
 	const u8 req[2] = { 0x01, code };
 	u8 r[11];
 	u8 chk = DDCCI_REPLY_XOR;
-	int i, ret;
+	int i, t, ret;
 
-	ret = ddcci_send(d, req, sizeof(req));
-	if (ret)
-		return ret;
-	msleep(DDCCI_REPLY_MS);
-	ret = i2c_master_recv(d->client, r, sizeof(r));
-	d->last_msg = jiffies;
-	if (ret != sizeof(r))
-		return ret < 0 ? ret : -EIO;
+	for (t = 0; t < DDCCI_GET_TRIES; t++) {
+		ret = ddcci_send(d, req, sizeof(req));
+		if (ret) {
+			dev_warn_ratelimited(&d->client->dev, "VCP %02x request: %d\n", code, ret);
+			return ret;
+		}
+		msleep(DDCCI_REPLY_MS);
+		ret = i2c_master_recv(d->client, r, sizeof(r));
+		d->last_msg = jiffies;
+		if (ret != sizeof(r)) {
+			dev_warn_ratelimited(&d->client->dev, "VCP %02x reply read: %d\n", code, ret);
+			return ret < 0 ? ret : -EIO;
+		}
+		if ((r[1] & 0x7f) == 8 && r[2] == 0x02)
+			break;
+		/* no VCP reply, e.g. a null message (6e 80 be): display busy, ask again after a longer pause */
+		d->gap_ms = DDCCI_BUSY_GAP_MS;
+	}
 	for (i = 0; i < 10; i++)
 		chk ^= r[i];
 	/* 0x6e, 0x88, VCP reply 0x02, result 0 (no error), code, type, max hi/lo, current hi/lo, checksum */
 	if ((r[1] & 0x7f) != 8 || r[2] != 0x02 || r[3] != 0x00 || r[4] != code || r[10] != chk) {
-		dev_dbg(&d->client->dev, "bad VCP %02x reply %*ph\n", code, (int)sizeof(r), r);
+		dev_warn_ratelimited(&d->client->dev, "bad VCP %02x reply %*ph\n", code, (int)sizeof(r), r);
 		return -EIO;
 	}
 	*max = (r[6] << 8) | r[7];
@@ -180,6 +197,7 @@ static int ddcci_bl_probe(struct i2c_client *client)
 		return -ENOMEM;
 	d->client = client;
 	d->pending = -1;
+	d->gap_ms = DDCCI_GAP_MS;
 	d->last_msg = jiffies - msecs_to_jiffies(DDCCI_GAP_MS);
 	mutex_init(&d->lock);
 	INIT_DELAYED_WORK(&d->set_work, ddcci_set_work);

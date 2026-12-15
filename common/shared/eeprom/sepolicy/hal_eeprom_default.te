@@ -1,0 +1,25 @@
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
+# vendor.amd.hardware.eeprom service (shared/eeprom): the board ID EEPROM through the at24 driver's sysfs file
+type hal_eeprom_default, domain;
+type hal_eeprom_default_exec, exec_type, vendor_file_type, file_type;
+init_daemon_domain(hal_eeprom_default)
+
+# AIDL service vendor.amd.hardware.eeprom.IEeprom/default (service_contexts). Clients: platform-signed apps; root
+# (eeprom_tool) on debug builds. Not every app: the serial number and MAC address are device identifiers.
+type hal_eeprom_service, hal_service_type, service_manager_type;
+typeattribute hal_eeprom_default halserverdomain;
+binder_use(hal_eeprom_default)
+add_service(hal_eeprom_default, hal_eeprom_service)
+allow platform_app hal_eeprom_service:service_manager find;
+allow platform_app hal_eeprom_default:binder { call transfer };
+
+# /sys/bus/i2c/devices/<bus>-<addr>/{eeprom,name} (genfs_contexts)
+type sysfs_board_eeprom, sysfs_type, fs_type;
+allow hal_eeprom_default sysfs_board_eeprom:dir r_dir_perms;
+allow hal_eeprom_default sysfs_board_eeprom:file rw_file_perms;
+allow hal_eeprom_default sysfs_board_eeprom:lnk_file read;
+allow hal_eeprom_default sysfs:dir r_dir_perms;
+allow hal_eeprom_default sysfs:lnk_file read;
+# the search for the EEPROM also meets the other I2C devices (DisplayPort AUX: sysfs_gpu)
+dontaudit hal_eeprom_default sysfs_type:dir search;

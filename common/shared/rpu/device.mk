@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 #
 # RPU (2x Cortex-R5F) as Linux remoteproc + rpmsg, with the vendor.amd.hardware.rpu HAL (see Android.bp).
 # Included by device/amd/zcu104/device.mk.

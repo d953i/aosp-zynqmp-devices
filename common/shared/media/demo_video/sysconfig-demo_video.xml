@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright (C) 2026 Dmitriy Ivashin
+     SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial -->
+<!-- DemoClips (device/amd/common/shared/media/demo_video) has no launcher activity: not in the stopped state at the
+     first boot, or it would never receive BOOT_COMPLETED. -->
+<config>
+    <initial-package-state package="com.amd.democlips" stopped="false"/>
+</config>

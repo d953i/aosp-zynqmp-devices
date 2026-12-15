@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 #
 # GloDroid minigbm (vendor/amd/external/minigbm: AOSP minigbm at GloDroid's pin + GloDroid patches, built by
 # aospext as *_gd). Its gbm_mesa backend links Mesa's libgbm, so Mesa gbm is built even without a GL driver.

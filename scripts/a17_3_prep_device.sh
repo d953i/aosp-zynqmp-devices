@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 # Prepare the AOSP 17 tree for the AMD ZynqMP targets (after repo sync; this repo is the tree's device/amd):
 #   device/amd/vendor/amd -> vendor/amd   our board files (kernel/dtb hookup, VCU firmware, .find-ignore markers) next
 #                                         to the manifest's projects there (kernel, bootloader, external/)
@@ -36,6 +38,32 @@ command -v ninja > /dev/null || { echo "need ninja: a17_1_host_setup.sh"; exit 1
 # vendor/amd also holds synced projects and generated files (kernel Image, BOOT.BIN): only copy ours over it
 mkdir -p $AOSP/vendor/amd
 cp -rf $TOP/vendor/amd/. $AOSP/vendor/amd/
+
+# Video demo (Next Player + two clips, device/amd/common/shared/media/demo_video/README.md): the APK is in prebuilt/;
+# if it is missing or differs from prebuilt/fetch.list, it is downloaded once (cache) and checked against the list.
+# DEMO_VIDEO=0: no demo, its directory leaves the tree (Soong would stop at the missing APK).
+DV=$AOSP/device/amd/common/shared/media/demo_video
+if [ "${DEMO_VIDEO:-1}" = 0 ]; then
+    rm -rf $DV
+    echo "video demo: off (DEMO_VIDEO=0)"
+elif [ -d $DV ]; then
+    DVC=${XDG_CACHE_HOME:-$HOME/.cache}/zynqmp_demo_video
+    mkdir -p $DVC
+    while read -r sum name url; do
+        case "$sum" in ''|\#*) continue ;; esac
+        if echo "$sum  $DV/prebuilt/$name" | sha256sum --quiet -c - > /dev/null 2>&1; then
+            continue    # in the repo, as listed
+        fi
+        if ! echo "$sum  $DVC/$name" | sha256sum --quiet -c - > /dev/null 2>&1; then
+            echo "video demo: $url"
+            curl -fsSL --retry 3 -o "$DVC/$name.part" "$url" || { echo "download failed (DEMO_VIDEO=0 builds without the demo)"; exit 1; }
+            echo "$sum  $DVC/$name.part" | sha256sum --quiet -c - || { rm -f "$DVC/$name.part"; echo "sha256 of $name differs from fetch.list"; exit 1; }
+            mv -f "$DVC/$name.part" "$DVC/$name"
+        fi
+        cp -f "$DVC/$name" $DV/prebuilt/
+    done < $DV/prebuilt/fetch.list
+    echo "video demo: player OK in $DV/prebuilt"
+fi
 
 # Patched projects start clean on every run: back to the revision repo synced them to ($REPO_LREV, the manifest
 # revision), local commits and changes and untracked files dropped, then every patch applied again. So a changed or

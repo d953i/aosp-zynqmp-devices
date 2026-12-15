@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 #
 # AMD ZCU104 without a PL design (lunch zcu104-cp4a-userdebug), the default and the one for images shared with
 # others: BOOT.BIN without a bitstream, kernel's zynqmp-zcu104-revC.dtb, DP to a monitor with its modes from the

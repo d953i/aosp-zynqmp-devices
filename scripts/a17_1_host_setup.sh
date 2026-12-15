@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 # One-time host setup for the AOSP 17 AMD ZynqMP builds (Ubuntu 24.04). Safe to run again.
 #   apt: python3-mako/venv (aospext), device-tree-compiler (fdtput, boot firmware),
 #        gdisk/dosfstools/mtools (SD image), git/curl, libssl-dev/libelf-dev/libdw-dev (kernel host tools; dwarf.h for

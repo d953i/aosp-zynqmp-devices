@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 # PL RGBA -> NV12 engine IP of the ZynqMP VCU designs (/dev/rgba2nv12, kernel drivers/misc/rgba2nv12): the Codec2
 # V4L2 service converts the encoder's RGB(A) input with it (external/v4l2_codec2 0003, PlYuvConverter)
 type rgba2nv12_device, dev_type;

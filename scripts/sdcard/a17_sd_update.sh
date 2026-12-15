@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 # Update an AOSP 17 SD card that already has the A16 layout (written once with a17_sd_write.sh/.ps1): writes only
 # the partitions asked for from the images next to this script (out_amd_<target>/deploy from a17_7_sd_images.sh),
 # instead of the whole 12 GB image. Windows: a17_sd_update.ps1 / update_sd_windows.cmd do the same.

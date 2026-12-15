@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 # Flash an AOSP 17 ZCU104 build with fastboot (U-Boot's fastboot). Android lives on the SD card or on the board's M.2
 # SATA SSD (since 2026-12-10, both kept): U-Boot boots the disk named in android.env on the SD card's FAT partition
 # (android_media=sd|ssd; no file/empty = auto: the SSD if it has the Android partitions, else the SD card) and
@@ -27,15 +29,23 @@
 #       and -m ssd. An SD card gets its layout from the SD image (a17_7_sd_images.sh), not from here
 #   -w  also wipe userdata and metadata (factory reset; first boot formats them again)
 #   -n  do not write BOOT.BIN (boot firmware on the SD card's FAT partition)
-#   -u  fastboot over Ethernet (UDP) to the board's U-Boot at <board ip> (needed on the ZCU104/KV260)
+#   -k  kernel only: boot, vendor_boot (kernel, dtb, vendor ramdisk with the VCU firmware) and BOOT.BIN, no super.img
+#       (~1 min instead of ~20: U-Boot's fastboot UDP does ~2.5 MB/s). Only when the Android partitions in super are
+#       unchanged since the last full flash (the kernel is monolithic: no modules in super)
+#   -u  fastboot over Ethernet (UDP) to the board's U-Boot at <board ip> (needed on the ZCU104/KV260). Not TCP: U-Boot's
+#       legacy TCP (fastboot tcp) offers a 2920-byte window and stalled with "rx inactivity timeout" (2026-12-14)
 # Afterwards the board reboots into Android slot a.
 
 set -e
-WIPE=0; BOOTFW=1; NET=; GPT=0; MEDIA=; SELECT_ONLY=0
+WIPE=0; BOOTFW=1; NET=; GPT=0; MEDIA=; SELECT_ONLY=0; KERNEL_ONLY=0
 #while getopts wnu: o; do case $o in w) WIPE=1 ;; n) BOOTFW=0 ;; u) NET=$OPTARG ;; *) sed -n '2,24p' $0; exit 1 ;; esac; done
 #while getopts gwnu: o; do case $o in g) GPT=1; WIPE=1 ;; w) WIPE=1 ;; n) BOOTFW=0 ;; u) NET=$OPTARG ;; *) sed -n '2,20p' $0; exit 1 ;; esac; done
-while getopts m:Sgwnu: o; do case $o in m) MEDIA=$OPTARG ;; S) SELECT_ONLY=1 ;; g) GPT=1; WIPE=1 ;; w) WIPE=1 ;; n) BOOTFW=0 ;; u) NET=$OPTARG ;; *) sed -n '2,32p' $0; exit 1 ;; esac; done
+#while getopts m:Sgwnu: o; do case $o in m) MEDIA=$OPTARG ;; S) SELECT_ONLY=1 ;; g) GPT=1; WIPE=1 ;; w) WIPE=1 ;; n) BOOTFW=0 ;; u) NET=$OPTARG ;; *) sed -n '2,32p' $0; exit 1 ;; esac; done
+while getopts m:Sgwnku: o; do case $o in m) MEDIA=$OPTARG ;; S) SELECT_ONLY=1 ;; g) GPT=1; WIPE=1 ;; w) WIPE=1 ;; n) BOOTFW=0 ;; k) KERNEL_ONLY=1 ;; u) NET=$OPTARG ;; *) sed -n '2,36p' $0; exit 1 ;; esac; done
 shift $((OPTIND - 1))
+if [ $KERNEL_ONLY = 1 ] && { [ $GPT = 1 ] || [ $WIPE = 1 ]; }; then
+    echo "-k (kernel only) cannot be combined with -g/-w: they need the full images"; exit 1
+fi
 case "$MEDIA" in ""|sd|ssd|auto) ;; *) echo "-m: sd, ssd or auto"; exit 1 ;; esac
 if [ $GPT = 1 ]; then
     [ "$MEDIA" != sd ] && [ "$MEDIA" != auto ] || { echo "-g creates the SSD's partition table: use -m ssd (the SD card's comes from the SD image)"; exit 1; }
@@ -47,7 +57,9 @@ FB=${FASTBOOT:-fastboot}
 command -v $FB > /dev/null || { echo "fastboot not found (Android platform-tools, or set FASTBOOT=<path>)"; exit 1; }
 [ -z "$NET" ] || FB="$FB -s udp:$NET"
 if [ $SELECT_ONLY = 0 ]; then
-for f in boot.img vendor_boot.img super.img; do [ -f $D/$f ] || { echo "missing $D/$f"; exit 1; }; done
+#for f in boot.img vendor_boot.img super.img; do [ -f $D/$f ] || { echo "missing $D/$f"; exit 1; }; done
+IMGS="boot.img vendor_boot.img super.img"; [ $KERNEL_ONLY = 0 ] || IMGS="boot.img vendor_boot.img"
+for f in $IMGS; do [ -f $D/$f ] || { echo "missing $D/$f"; exit 1; }; done
 [ $BOOTFW = 0 ] || [ -f $D/BOOT.BIN ] || { echo "missing $D/BOOT.BIN (or use -n)"; exit 1; }
 if [ -f $D/SHA256SUMS ]; then (cd $D && sha256sum --quiet -c SHA256SUMS) || { echo "SHA256SUMS mismatch in $D"; exit 1; }; fi
 [ -f $D/BUILD_INFO ] && cat $D/BUILD_INFO
@@ -124,7 +136,8 @@ for s in a b; do
     $FB flash boot_$s $D/boot.img
     $FB flash vendor_boot_$s $D/vendor_boot.img
 done
-$FB flash super $D/super.img
+#$FB flash super $D/super.img
+if [ $KERNEL_ONLY = 1 ]; then echo "kernel only (-k): super left as it is"; else $FB flash super $D/super.img; fi
 if [ $BOOTFW = 1 ]; then
     # fastboot download goes to U-Boot's fastboot buffer (CONFIG_FASTBOOT_BUF_ADDR 0x10000000); U-Boot sets ${filesize}
     $FB stage $D/BOOT.BIN

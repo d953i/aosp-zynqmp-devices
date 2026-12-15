@@ -1,1 +1,3 @@
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 mapper/minigbm_gd   u:object_r:hal_graphics_mapper_service:s0

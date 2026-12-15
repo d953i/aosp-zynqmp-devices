@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 gpu_access(bootanim)
 
 # Boot sound (patches/frameworks/base/0004, OpenSL ES player): audioserver calls back into the player's track;

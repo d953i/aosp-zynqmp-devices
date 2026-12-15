@@ -1,0 +1,8 @@
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
+# The ID EEPROM only (ZCU104 u23: PS I2C1 ff030000, PCA9548 channel 0, address 0x54), not the other devices of the bus
+# (regulators, power monitor: their readers know them as plain sysfs). i2c-0 is fixed by a device tree alias, the mux
+# channel's number depends on the probe order of the DisplayPort AUX bus.
+genfscon sysfs /devices/platform/axi/ff030000.i2c/i2c-0/i2c-1/1-0054 u:object_r:sysfs_board_eeprom:s0
+genfscon sysfs /devices/platform/axi/ff030000.i2c/i2c-0/i2c-2/2-0054 u:object_r:sysfs_board_eeprom:s0
+genfscon sysfs /devices/platform/axi/ff030000.i2c/i2c-0/i2c-3/3-0054 u:object_r:sysfs_board_eeprom:s0

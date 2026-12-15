@@ -1,3 +1,7 @@
+/*
+ * Copyright (C) 2026 Dmitriy Ivashin
+ * SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
+ */
 // r2n_test: on-board test of the PL RGBA -> NV12 engine IP (/dev/rgba2nv12) without the encoder.
 // CMA dma-heap buffers, random + saturating RGBA, every Y/UV byte compared with the C reference (the engine's
 // arithmetic: BT.601 limited, 2x2 sums), padding bytes must stay untouched, then a timing loop.

@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 # vendor.amd.hardware.rpu service (shared/rpu): R5 cores through Linux remoteproc sysfs and the rpmsg_char devices
 type hal_rpu_default, domain;
 type hal_rpu_default_exec, exec_type, vendor_file_type, file_type;

@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 # Make the SD-card package for a new (empty) card: AOSP 17 only, real A/B, no Ubuntu. a17_7_sd_images.sh runs this.
 # No root needed (sgdisk on a file, FAT via mtools). The package folder is what other users get:
 #   <product>_a17_sd.img.zip (+ .sha256 of the unpacked image), README.md (filled in from sdcard/README.md),

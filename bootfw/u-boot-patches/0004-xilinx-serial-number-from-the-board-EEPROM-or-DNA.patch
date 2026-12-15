@@ -1,0 +1,81 @@
+board: xilinx: serial# from the board EEPROM, else the device DNA
+
+Android showed no serial number: the Android bootmeth passes env serial# on as androidboot.serialno, fastboot reports
+it, but nothing set it. Set it at board_late_init from board_serial (ID EEPROM: the ZCU104's serial number), and on a
+board without one from the ZynqMP 96-bit device DNA (PS eFUSE, read through the PMU firmware: a17_5_bootfw_zcu104.sh
+opens the DNA words next to EFUSE_IPDISABLE in the PMUFW's read-only MMIO list).
+
+The legacy EEPROM format's board_sn is 20 characters (0x00-0x13, e.g. "nnnnnnnnnnnnnn-nnnnn"), not 18: board_serial
+lost the last two.
+
+--- a/board/xilinx/common/board.c
++++ b/board/xilinx/common/board.c
+@@ -101,8 +101,8 @@
+ 
+ /* Variable which stores pointer to array which stores eeprom content */
+ struct xilinx_legacy_format {
+-	char board_sn[18]; /* 0x0 */
+-	char unused0[14]; /* 0x12 */
++	char board_sn[20]; /* 0x0 */
++	char unused0[12]; /* 0x14 */
+ 	char eth_mac[ETH_ALEN]; /* 0x20 */
+ 	char unused1[170]; /* 0x26 */
+ 	char board_name[11]; /* 0xd0 */
+@@ -449,6 +449,48 @@
+ 	return env_set(var, data);
+ }
+ 
++#if defined(CONFIG_ARCH_ZYNQMP)
++/* PS eFUSE: 96-bit device DNA, DNA_0..DNA_2 (read through the PMU firmware) */
++#define ZYNQMP_EFUSE_DNA_0	0xFFCC100C
++
++static int zynqmp_dna_string(char *str, int size)
++{
++	u32 dna[3];
++	int i, ret;
++
++	for (i = 0; i < ARRAY_SIZE(dna); i++) {
++		ret = zynqmp_mmio_read(ZYNQMP_EFUSE_DNA_0 + i * 4, &dna[i]);
++		if (ret)
++			return ret;
++	}
++	if (!(dna[0] | dna[1] | dna[2]))
++		return -ENODATA;
++
++	snprintf(str, size, "%08X%08X%08X", dna[2], dna[1], dna[0]);
++	return 0;
++}
++#endif
++
++/*
++ * serial#: what fastboot reports and the Android bootmeth passes on as
++ * androidboot.serialno (ro.serialno, Settings > About > Model). The board's
++ * serial number from its ID EEPROM, else the device DNA.
++ */
++static int set_serial_env(void)
++{
++	char *serial = env_get("board_serial");
++#if defined(CONFIG_ARCH_ZYNQMP)
++	char dna[25];
++
++	if (!serial && !zynqmp_dna_string(dna, sizeof(dna)))
++		serial = dna;
++#endif
++	if (!serial || env_get("serial#"))
++		return 0;
++
++	return env_set("serial#", serial);
++}
++
+ int board_late_init_xilinx(void)
+ {
+ 	u32 ret = 0;
+@@ -537,6 +579,8 @@
+ 		}
+ 	}
+ 
++	ret |= set_serial_env();
++
+ 	if (ret)
+ 		printf("%s: Saving run time variables FAILED\n", __func__);
+ 

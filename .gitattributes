@@ -11,3 +11,5 @@
 *.png binary
 *.jpg binary
 *.xsa binary
+*.apk binary
+*.mp4 binary

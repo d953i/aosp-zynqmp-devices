@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 #
 # Mesa lima (Mali-400 MP2) built by GloDroid's aospext from AOSP 17 external/mesa3d (25.3; its Android.bp is
 # Vulkan only). aospext lives in vendor/amd/external/aospext (local_manifests/amd_zynqmp.xml); GloDroid's

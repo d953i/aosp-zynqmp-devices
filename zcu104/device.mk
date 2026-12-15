@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 #
 # AMD ZCU104 (XCZU7EV) device configuration (dragonboard db845c/device.mk layout).
 #
@@ -24,7 +26,7 @@ PRODUCT_COPY_FILES += \
     vendor/amd/common/firmware/vcu/al5e_b.fw:$(TARGET_COPY_OUT_VENDOR_RAMDISK)/lib/firmware/al5e_b.fw \
     vendor/amd/common/firmware/vcu/al5e.fw:$(TARGET_COPY_OUT_VENDOR)/firmware/al5e.fw \
     vendor/amd/common/firmware/vcu/al5e_b.fw:$(TARGET_COPY_OUT_VENDOR)/firmware/al5e_b.fw
-# VCU decoder firmware (AMD vcu-firmware 2025.2) for the built-in al5d driver (zcu104_vcu dts): it loads it at
+# VCU decoder firmware (AMD vcu-firmware master, revision d20260909 as the driver) for the built-in al5d driver (zcu104_vcu dts): it loads it at
 # probe as well, so vendor ramdisk + /vendor/firmware like the encoder's. 60 KB.
 PRODUCT_COPY_FILES += \
     vendor/amd/common/firmware/vcu/al5d.fw:$(TARGET_COPY_OUT_VENDOR_RAMDISK)/lib/firmware/al5d.fw \
@@ -35,12 +37,20 @@ PRODUCT_COPY_FILES += \
 # R5 cores (RPU) as remoteproc + rpmsg: firmware, the vendor.amd.hardware.rpu HAL and rpu_tool
 $(call inherit-product, device/amd/common/shared/rpu/device.mk)
 
+# Board ID EEPROM (at24): the vendor.amd.hardware.eeprom HAL and eeprom_tool
+$(call inherit-product, device/amd/common/shared/eeprom/device.mk)
+
+# Google Chrome preinstalled (/product/app/GoogleChrome) when its APK is in that module's prebuilt/ (not in git)
+$(call inherit-product-if-exists, device/amd/common/shared/apps/google_chrome/device.mk)
+
 # PL design of the build (ZCU104_PL in zcu104_pl.conf, written by a17_4_kernel.sh): with the VCU, the Codec2 V4L2
 # service so MediaCodec (scrcpy, screen recording, camera apps) gets the hardware H.264 encoder
 -include vendor/amd/zcu104/kernel/pl.mk
 # zcu104_vcu: VCU + rgba2nv12 + 8-plane compositor on a stock ZCU104
 ifneq ($(filter zcu104_vcu,$(AMD_ZCU104_PL)),)
 $(call inherit-product, device/amd/common/shared/media/codec2_v4l2/device.mk)
+# Video demo: Next Player + an H.264 and a HEVC clip (not there with DEMO_VIDEO=0 a17_3_prep_device.sh)
+$(call inherit-product-if-exists, device/amd/common/shared/media/demo_video/device.mk)
 endif
 
 # Display: the DPSUB (no PL) or the PL display compositor (ZCU104_PL=zcu104_vcu, hdl/pl_compositor:

@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 # After a17_6_build.sh <target> (+ a17_5_bootfw_zcu104.sh for BOOT.BIN), make what goes on an SD card, in one step:
 #   out_amd_<target>/deploy/   boot.img, vendor_boot.img, super.img (sparse, slots a and b filled), BOOT.BIN, SHA256SUMS,
 #                              BUILD_INFO; every writer puts boot/vendor_boot into both slots too (a and b the same)

@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 #
 # Gralloc: GloDroid minigbm AIDL allocator + stable-C mapper (*_gd). Backend gbm_mesa: buffers from Mesa gbm on the
 # display card (zynqmp-dpsub via kmsro); without a Mesa GL driver (TARGET_AMD_GPU=swangle) the dmaheaps backend.

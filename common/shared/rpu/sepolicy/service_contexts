@@ -1,2 +1,4 @@
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 # RPU HAL (shared/rpu)
 vendor.amd.hardware.rpu.IRpu/default	u:object_r:hal_rpu_service:s0

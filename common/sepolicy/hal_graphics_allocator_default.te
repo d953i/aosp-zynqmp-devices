@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 gpu_access(hal_graphics_allocator_default)
 
 # gbm_mesa backend: buffers come from the display (DPSUB) and GPU DRM cards (2026-12-10 boot log: card0/card1 ioctl)

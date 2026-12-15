@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 #
 # Codec2 V4L2 service for the ZynqMP VCU H.264 encoder (allegro-dvt, /dev/video*): inherited by device/amd/zcu104
 # when the build has a VCU PL design (ZCU104_PL=zcu104_vcu, scripts/zcu104_pl.conf; a17_4 writes
@@ -22,6 +24,13 @@ PRODUCT_PACKAGES_DEBUG += \
 # userdebug/eng: test of the PL RGBA -> NV12 engine (/dev/rgba2nv12) without the encoder (as root: r2n_test 1280 720)
 PRODUCT_PACKAGES_DEBUG += \
     r2n_test
+
+# userdebug/eng: MediaCodec decode of a file to I420, to check the VCU decoder components (c2.vcu.*) against a
+# reference (c2dec_test in.mp4 out.yuv c2.vcu.avc.decoder), and AMD's own decoder test (ctrlsw_decoder, as root on
+# /dev/allegroDecodeIP, from vendor/amd/external/vcu-ctrl-sw)
+PRODUCT_PACKAGES_DEBUG += \
+    c2dec_test \
+    ctrlsw_decoder
 
 PRODUCT_COPY_FILES += \
     device/amd/common/shared/media/codec2_v4l2/media_codecs_v4l2_c2.xml:$(TARGET_COPY_OUT_VENDOR)/etc/media_codecs_c2.xml

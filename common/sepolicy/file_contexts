@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 # AMD ZynqMP boards (layout as dragonboard sepolicy/file_contexts + sdcard-boot): SD1 = ff170000.mmc on the axi bus
 /dev/block/platform/axi/ff170000\.mmc/by-name/super		u:object_r:super_block_device:s0
 /dev/block/platform/axi/ff170000\.mmc/by-name/metadata		u:object_r:metadata_block_device:s0

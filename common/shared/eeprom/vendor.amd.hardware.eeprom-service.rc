@@ -1,0 +1,5 @@
+# EEPROM HAL (shared/eeprom): runs as system; ueventd.common.rc gives system the at24 "eeprom" file (root-only in sysfs)
+service vendor.eeprom-hal /vendor/bin/hw/vendor.amd.hardware.eeprom-service
+    class hal
+    user system
+    group system

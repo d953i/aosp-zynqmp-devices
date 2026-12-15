@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 # minigbm settings (property_contexts): set by the vendor (build.prop), read by all graphics clients
 vendor_restricted_prop(vendor_gralloc_prop)
 get_prop({ coredomain -isolated_app_all }, vendor_gralloc_prop)

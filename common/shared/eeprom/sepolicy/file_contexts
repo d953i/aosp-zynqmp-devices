@@ -1,0 +1,4 @@
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
+# EEPROM HAL (shared/eeprom)
+/vendor/bin/hw/vendor\.amd\.hardware\.eeprom-service	u:object_r:hal_eeprom_default_exec:s0

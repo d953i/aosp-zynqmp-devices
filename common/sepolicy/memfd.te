@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 # Shared memory on AOSP 17 (vendor API 202604) is memfd, not ashmem (TARGET_RESTRICTS_ASHMEM_USAGE), but AOSP 17
 # QPR2's policy does not enable the memfd_class capability, so its new memfd_file rules do not apply: memfds are
 # plain files labeled tmpfs (creator without a tmpfs_domain, e.g. the audio/power HAL FMQs "memfd:MessageQueue") or
@@ -14,8 +16,28 @@ allow {
   # screenrecord: "Failed to fetch linear block (error: 19)" = C2_NO_INIT after the FMQ failed)
   mediacodec
 } tmpfs:file { getattr map read write };
-allow { audioserver mediaswcodec } system_server_tmpfs:file { getattr map read write };
-allow mediaswcodec appdomain_tmpfs:file { getattr map read write };
+# 2026-12-15: + mediacodec. A decoder's input buffers come from the client's bufferpool2, so the vendor Codec2 service
+# maps the client's FMQ memfd (the encoder's input is a surface, it never needed this): MediaCodec queueInputBuffer
+# error 14, "Failed to send buffer with BufferPool. Error: 4", avc mediacodec read write appdomain_tmpfs.
+#allow { audioserver mediaswcodec } system_server_tmpfs:file { getattr map read write };
+#allow mediaswcodec appdomain_tmpfs:file { getattr map read write };
+allow { audioserver mediaswcodec mediacodec } system_server_tmpfs:file { getattr map read write };
+allow { mediaswcodec mediacodec } appdomain_tmpfs:file { getattr map read write };
+# The media extractor hands samples to its clients in its own memfds ("memfd:MediaBufferGroup", mediaextractor_tmpfs):
+# MediaExtractor in apps, mediaserver (MediaPlayer). Without it the client aborts in readSampleData ("CHECK(offset +
+# length <= mSize)", 2026-12-15 c2dec_test). Apps run with MLS categories: mlstrustedobject, as tmpfs below.
+allow {
+  appdomain
+  -isolated_app_all
+  mediaserver
+  system_server
+} mediaextractor_tmpfs:file { getattr map read write };
+typeattribute mediaextractor_tmpfs mlstrustedobject;
+# Video thumbnails: mediaserver decodes a frame (MediaMetadataRetriever) as a codec client, and hands it to the app in
+# its own memfd ("memfd:MetadataRetrieverClient")
+allow { mediaswcodec mediacodec } mediaserver_tmpfs:file { getattr map read write };
+allow { appdomain -isolated_app_all } mediaserver_tmpfs:file { getattr map read write };
+typeattribute mediaserver_tmpfs mlstrustedobject;
 
 # The power HAL (ADPF hint-session channels) and audio HAL hand their FMQ memfds to apps. Apps run with MLS
 # categories (s0:cN,cM), so writing an s0 object needs an mlstrustedobject type: give the HALs their own memfd types

@@ -1,0 +1,17 @@
+// c2dec_test: MediaCodec (NDK) decode of a file into I420, to check a Codec2 decoder bit for bit (c2dec_test.cpp).
+// userdebug/eng only (codec2_v4l2/device.mk PRODUCT_PACKAGES_DEBUG); system_ext: it uses the NDK media API.
+
+cc_binary {
+    name: "c2dec_test",
+    system_ext_specific: true,
+    srcs: ["c2dec_test.cpp"],
+    shared_libs: [
+        "libbinder_ndk",
+        "libmediandk",
+        "liblog",
+    ],
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
+}

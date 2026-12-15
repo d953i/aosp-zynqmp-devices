@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 #
 # ZCU104 kernel and device tree from vendor/amd/zcu104/kernel (built from the Android common kernel
 # android17-6.18 by device/amd/scripts/a17_4_kernel.sh; the dtb matches the PL design of scripts/zcu104_pl.conf).

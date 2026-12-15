@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 # Vitis 2025.2: standalone BSP for R5 core 0 with libmetal + OpenAMP (for build.ps1), from a ZCU104 PS XSA.
 #   C:\AMDDesignTools\2025.2\Vitis\bin\vitis.bat -s vitis_platform.py <workspace dir> <xsa>
 # e.g. vitis.bat -s vitis_platform.py M:\Claude\zcu104_r5\ws M:\Claude\aosp16_bootfw\zcu104_ps_only.xsa

@@ -1,0 +1,10 @@
+Demo clips (BigBuckBunny_H264_720p30.mp4, BigBuckBunny_HEVC_1080p30.mp4)
+  Two 10-second excerpts (from 7:00 and 4:20) of "Big Buck Bunny, Sunflower version", with sound
+  (c) copyright 2008, Blender Foundation / www.bigbuckbunny.org; Janus Bager Kristensen 2013
+  Creative Commons Attribution 3.0, https://creativecommons.org/licenses/by/3.0/
+  Source: http://bbb3d.renderfarming.net, https://download.blender.org/demo/movies/BBB/ (bbb_sunflower_1080p_30fps_normal.mp4)
+  Changes: cut, scaled to 1280x720 (H.264 clip), re-encoded, short fades at the ends of the sound
+
+Next Player (dev.anilbeesetti.nextplayer) 0.21.0
+  GNU General Public License v3.0, unmodified release APK
+  Source code: https://github.com/anilbeesetti/nextplayer/tree/v0.21.0

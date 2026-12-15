@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 #
 # AMD ZCU104 board configuration (AOSP 17 QPR2, Android common kernel android17-6.18).
 #
@@ -12,6 +14,9 @@ BOARD_KERNEL_CMDLINE += console=ttyPS0,115200
 
 # R5 cores (RPU) as remoteproc + rpmsg: the vendor.amd.hardware.rpu HAL's sepolicy and compatibility matrix
 include device/amd/common/shared/rpu/BoardConfig.mk
+
+# Board ID EEPROM: the vendor.amd.hardware.eeprom HAL's sepolicy and compatibility matrix
+include device/amd/common/shared/eeprom/BoardConfig.mk
 
 # PL design of the build (ZCU104_PL, written by a17_4_kernel.sh): with the VCU, the Codec2 V4L2 service's sepolicy
 -include vendor/amd/zcu104/kernel/pl.mk

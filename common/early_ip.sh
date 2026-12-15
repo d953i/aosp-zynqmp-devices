@@ -1,4 +1,6 @@
 #!/system/bin/sh
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 # Early address for adb over Ethernet during boot (debug builds; init.common.rc, persist.vendor.debug.early_ip).
 # Usage: early_ip.sh <address/prefix> (the board's DHCP address, e.g. 192.168.1.50/24). Run by init in the su domain.
 #

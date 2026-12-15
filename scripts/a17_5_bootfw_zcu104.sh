@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 # ZCU104 boot firmware for AOSP 17 (product zcu104): BOOT.BIN = FSBL + PMU firmware + TF-A + U-Boot DTB + U-Boot
 # (+ the PL bitstream with ZCU104_PL=zcu104_vcu).
 #   FSBL psu_init from the XSA (scripts/zcu104_pl.conf ZCU104_PL_XSA, default device/amd/bootfw/xsa/zcu104_vcu.xsa):
@@ -90,6 +92,10 @@ fi
 
 echo "Building PMU firmware..."
 cd $B/embeddedsw/lib/sw_apps/zynqmp_pmufw/src
+# The device DNA (PS eFUSE 0xFFCC100C-0xFFCC1014) readable for the APU/RPUs, read-only, like EFUSE_IPDISABLE (0xFFCC1018)
+# right after it: U-Boot uses it as the serial number of a board without an ID EEPROM (u-boot-patches/0004)
+sed -i 's|^\([[:space:]]*\)\.startAddr = EFUSE_IPDISABLE,|\1.startAddr = EFUSE_BASEADDR + 0x0000100CU, /* DNA_0 */|' pm_mmio_access.c
+grep -q 'startAddr = EFUSE_BASEADDR + 0x0000100CU' pm_mmio_access.c || { echo "PMUFW: device DNA not opened for reading"; exit 1; }
 make CFLAGS="-Os -flto -ffat-lto-objects"
 cp executable.elf $I/pmufw.elf
 

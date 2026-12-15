@@ -1,0 +1,59 @@
+lib_rtos: unnamed semaphores on Android
+
+Bionic has no POSIX named semaphores: sem_open() always fails (no syscall), so every Rtos_CreateSemaphore() returned
+NULL and ctrlsw_decoder stopped at decoder creation with "Memory shortage detected" (AL_ERR_NO_MEMORY from the
+unsplit-input feeder FIFO). Under __ANDROID__ the semaphore is an unnamed sem_init() one kept in al_sem_t, destroyed
+with sem_destroy(). Other platforms unchanged.
+
+diff --git a/lib_rtos/lib_rtos.c b/lib_rtos/lib_rtos.c
+index 6656ea9..c755971 100644
+--- a/lib_rtos/lib_rtos.c
++++ b/lib_rtos/lib_rtos.c
+@@ -355,6 +355,9 @@ typedef struct
+ {
+   sem_t* sem;
+   char name[64];
++#if defined(__ANDROID__)
++  sem_t semStorage; /* bionic has no named semaphores (sem_open always fails): unnamed sem_init() one */
++#endif
+ }al_sem_t;
+ 
+ /****************************************************************************/
+@@ -449,6 +452,16 @@ AL_SEMAPHORE Rtos_CreateSemaphore(int32_t iInitialCount)
+   if(pSem == NULL)
+     return (AL_SEMAPHORE)NULL;
+ 
++#if defined(__ANDROID__)
++  pSem->name[0] = 0;
++
++  if(sem_init(&pSem->semStorage, 0, (unsigned int)iInitialCount) != 0)
++  {
++    Rtos_Free(pSem);
++    return (AL_SEMAPHORE)NULL;
++  }
++  pSem->sem = &pSem->semStorage;
++#else
+   snprintf(pSem->name, sizeof(pSem->name), "/sem_%d_%p", getpid(), (void*)pSem);
+   sem_unlink(pSem->name);
+   pSem->sem = sem_open(pSem->name, O_CREAT | O_EXCL, S_IRUSR | S_IWUSR, iInitialCount);
+@@ -458,6 +471,7 @@ AL_SEMAPHORE Rtos_CreateSemaphore(int32_t iInitialCount)
+     Rtos_Free(pSem);
+     return (AL_SEMAPHORE)NULL;
+   }
++#endif
+ 
+   return (AL_SEMAPHORE)pSem;
+ }
+@@ -468,8 +482,12 @@ void Rtos_DeleteSemaphore(AL_SEMAPHORE Semaphore)
+   if(Semaphore == NULL)
+     return;
+   al_sem_t* pSem = (al_sem_t*)Semaphore;
++#if defined(__ANDROID__)
++  sem_destroy(pSem->sem);
++#else
+   sem_close(pSem->sem);
+   sem_unlink(pSem->name);
++#endif
+   Rtos_Free(pSem);
+ }
+ 

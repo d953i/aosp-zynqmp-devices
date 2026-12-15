@@ -1,0 +1,7 @@
+<manifest version="1.0" type="device">
+    <hal format="aidl">
+        <name>vendor.amd.hardware.eeprom</name>
+        <version>1</version>
+        <fqname>IEeprom/default</fqname>
+    </hal>
+</manifest>

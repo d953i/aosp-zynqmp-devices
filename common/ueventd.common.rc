@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 subsystem usbmisc
     devname uevent_devname
 
@@ -11,6 +13,8 @@ subsystem usbmisc
 /dev/video*               0660   system     camera
 # PL RGBA -> NV12 engine IP of the ZynqMP VCU designs, for the Codec2 service (group camera)
 /dev/rgba2nv12            0660   system     camera
+# VCU H.264/HEVC decoder (AMD al5d driver), for the Codec2 service's c2.vcu.* components (group camera)
+/dev/allegroDecodeIP      0660   system     camera
 /dev/ttyPS*               0660   system     system
 # R5 cores' rpmsg endpoints (/dev/rpmsgN) and rpmsg_ctrlN: the RPU HAL (shared/rpu) runs as system
 /dev/rpmsg*               0660   system     system
@@ -18,3 +22,5 @@ subsystem usbmisc
 # 0644 it failed with EACCES (2026-12-13)
 /sys/class/backlight/ddcci-dp brightness   0664    system    system
 /sys/class/backlight/ddcci-dp bl_power     0664    system    system
+# Board ID EEPROM (at24), root-only otherwise: the EEPROM HAL (shared/eeprom) runs as system
+/sys/bus/i2c/devices/*-0054 eeprom         0600    system    system

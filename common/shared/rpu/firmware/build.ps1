@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 # Build the ZCU104 RPU service firmware (R5 core 0, bare metal, OpenAMP rpmsg) against the Vitis 2025.2
 # standalone BSP made by vitis_platform.py. Writes zcu104_rpu0.elf (debug info stripped) next to this script for
 # the prebuilt_firmware module in ../Android.bp; out/ keeps the objects, the map and the unstripped ELF.

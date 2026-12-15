@@ -1,4 +1,6 @@
 @echo off
+rem Copyright (C) 2026 Dmitriy Ivashin
+rem SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 rem Flash an AOSP 17 ZCU104 build to the board's SD card over USB with fastboot (Windows), without taking the card out.
 rem Same steps as a17_fastboot_flash.sh (boot images to both slots, super, BOOT.BIN, misc erased -> slot a).
 rem
@@ -26,6 +28,8 @@ rem   -S  only select the disk (-m) and reboot, no images
 rem   -g  first create the Android partition table on the SSD (ERASES THE WHOLE SSD); implies -w and -m ssd
 rem   -w  also wipe userdata and metadata (factory reset)
 rem   -n  do not write BOOT.BIN
+rem   -k  kernel only: boot, vendor_boot and BOOT.BIN, no super.img (~1 min instead of ~20); only when the Android
+rem       partitions in super are unchanged since the last full flash
 rem   -u  fastboot over Ethernet (UDP) instead of USB
 rem Examples: -u <ip> -m ssd -g (new SSD), -u <ip> -m sd (SD card), -u <ip> -m sd -S (switch to the SD card only)
 setlocal
@@ -36,7 +40,9 @@ set NET=
 set GPT=0
 set MEDIA=
 set SELECT=0
+set KONLY=0
 :args
+if "%~1"=="-k" (set KONLY=1& shift & goto args)
 if "%~1"=="-g" (set GPT=1& set WIPE=1& shift & goto args)
 if "%~1"=="-w" (set WIPE=1& shift & goto args)
 if "%~1"=="-n" (set BOOTFW=0& shift & goto args)
@@ -49,12 +55,15 @@ if %GPT%==1 if "%MEDIA%"=="sd" (echo -g creates the SSD's partition table: use -
 if %GPT%==1 if "%MEDIA%"=="auto" (echo -g creates the SSD's partition table: use -m ssd& goto fail)
 if %GPT%==1 set MEDIA=ssd
 if %SELECT%==1 if not defined MEDIA (echo -S needs -m sd, ssd or auto& goto fail)
+if %KONLY%==1 if %WIPE%==1 (echo -k cannot be combined with -g/-w: they need the full images& goto fail)
 
 set FB=fastboot
 if exist "%D%fastboot.exe" set FB="%D%fastboot.exe"
 %FB% --version >nul 2>&1 || (echo fastboot.exe not found: put Android platform-tools in PATH& goto fail)
 if defined NET set FB=%FB% -s udp:%NET%
-if %SELECT%==0 for %%f in (boot.img vendor_boot.img super.img) do if not exist "%D%%%f" (echo missing %D%%%f& goto fail)
+rem if %SELECT%==0 for %%f in (boot.img vendor_boot.img super.img) do if not exist "%D%%%f" (echo missing %D%%%f& goto fail)
+if %SELECT%==0 for %%f in (boot.img vendor_boot.img) do if not exist "%D%%%f" (echo missing %D%%%f& goto fail)
+if %SELECT%==0 if %KONLY%==0 if not exist "%D%super.img" (echo missing %D%super.img, or use -k& goto fail)
 if %SELECT%==0 if %BOOTFW%==1 if not exist "%D%BOOT.BIN" (echo missing %D%BOOT.BIN, or use -n& goto fail)
 if exist "%D%BUILD_INFO" type "%D%BUILD_INFO"
 
@@ -125,7 +134,8 @@ rem both slots the same: super.img holds slot a's and slot b's logical partition
 %FB% flash boot_b "%D%boot.img" || goto fail
 %FB% flash vendor_boot_a "%D%vendor_boot.img" || goto fail
 %FB% flash vendor_boot_b "%D%vendor_boot.img" || goto fail
-%FB% flash super "%D%super.img" || goto fail
+rem %FB% flash super "%D%super.img" || goto fail
+if %KONLY%==1 (echo kernel only, -k: super left as it is) else (%FB% flash super "%D%super.img" || goto fail)
 if %BOOTFW%==1 (
     %FB% stage "%D%BOOT.BIN" || goto fail
     %FB% oem "run:fatwrite mmc 0:1 0x10000000 BOOT.BIN ${filesize}" || goto fail

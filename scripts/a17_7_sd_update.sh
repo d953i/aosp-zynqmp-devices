@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 # Step 7, second variant: instead of the whole SD-card package, update a card that already has the A16 layout
 # (written once with a17_7_sd_images.sh's package / a17_sd_write.sh) in this machine's card reader, only the
 # partitions asked for, both slots (~2 GB instead of 12 GB, about two minutes):

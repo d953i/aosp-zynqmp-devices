@@ -1,4 +1,6 @@
 uuu_version 1.4.182
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 
 # NXP uuu list for the ZCU104 (AOSP 17), like the i.MX8 emmc_burn_*.lst lists. Run from the image folder:
 #   uuu zcu104_flash.uuu

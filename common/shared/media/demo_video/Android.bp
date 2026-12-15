@@ -1,0 +1,32 @@
+// Video demo: the open-source player Next Player and the helper that puts the demo clips into Movies/Demo.
+// See README.md. The APK is in prebuilt/ (a17_3_prep_device.sh downloads it if missing, prebuilt/fetch.list); with
+// DEMO_VIDEO=0 this directory is removed from the tree.
+
+// https://github.com/anilbeesetti/nextplayer (GPL-3.0), release APK with its own signature
+android_app_import {
+    name: "NextPlayer",
+    apk: "prebuilt/nextplayer-arm64-v8a.apk",
+    // keep the APK byte for byte: its v2 signature (implies presigned)
+    preprocessed: true,
+    product_specific: true,
+    dex_preopt: {
+        enabled: false,
+    },
+    // androidx.window, optional in its manifest
+    optional_uses_libs: [
+        "androidx.window.extensions",
+        "androidx.window.sidecar",
+    ],
+}
+
+// No UI: at boot it adds the clips of /product/media/demo_video to the media store once, for every player to find
+android_app {
+    name: "DemoClips",
+    srcs: ["democlips/src/**/*.java"],
+    manifest: "democlips/AndroidManifest.xml",
+    sdk_version: "current",
+    product_specific: true,
+    optimize: {
+        enabled: false,
+    },
+}

@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 # RPU cluster (kernel/patches/0018: remoteproc-split@ffe00000 at the device tree root): the R5 cores' remoteproc
 # devices, their virtio/rpmsg children and the rpmsg_char devices below them
 genfscon sysfs /devices/platform/remoteproc-split@ffe00000 u:object_r:sysfs_rpu:s0

@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 # Kernel for an AMD AOSP 17 target: Google's Android common kernel android17-6.18 (vendor/amd/kernel_common, local
 # manifest), the base NXP also builds their i.MX Android kernels on. Not a GKI build: ZynqMP has no GKI
 # vendor modules, so config = gki_defconfig + AOSP android-base.config (kernel/configs/c/android-6.18) +

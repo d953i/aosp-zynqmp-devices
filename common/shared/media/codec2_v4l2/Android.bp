@@ -1,4 +1,5 @@
-// Codec2 AIDL service with the V4L2 components of external/v4l2_codec2 (ZynqMP VCU H.264 encoder, allegro-dvt).
+// Codec2 AIDL service with the V4L2 components of external/v4l2_codec2 (ZynqMP VCU H.264 encoder, allegro-dvt)
+// and the VCU H.264/HEVC decoder components (vcu_dec/, AMD vcu-ctrl-sw on the al5d driver).
 // See service.cpp. Enabled by device.mk in this directory (zcu104 with a VCU PL design: ZCU104_PL=zcu104_vcu).
 
 soong_namespace {
@@ -23,6 +24,15 @@ cc_binary {
         "liblog",
         "libv4l2_codec2_v4l2",
         "libv4l2_codec2_components",
+        // VCU decoder components (vcu_dec/)
+        "libcodec2_soft_common",
+        "libcutils",
+        "libsfplugin_ccodec_utils",
+        "libstagefright_foundation",
+    ],
+    static_libs: [
+        "libcodec2_vcudec",
+        "liballegro_decode",
     ],
 
     init_rc: ["android.hardware.media.c2-service-v4l2.rc"],
@@ -30,6 +40,31 @@ cc_binary {
     required: [
         "android.hardware.media.c2-default-seccomp_policy",
         "android.hardware.media.c2-v4l2-extended-seccomp_policy",
+    ],
+}
+
+// VCU H.264/HEVC decoder components (c2.vcu.avc.decoder, c2.vcu.hevc.decoder) on AMD's vcu-ctrl-sw
+// (vendor/amd/external/vcu-ctrl-sw liballegro_decode, /dev/allegroDecodeIP of the al5d driver); see vcu_dec/C2VcuDec.cpp.
+cc_library_static {
+    name: "libcodec2_vcudec",
+    vendor: true,
+    defaults: ["libcodec2-impl-defaults"],
+    srcs: ["vcu_dec/C2VcuDec.cpp"],
+    export_include_dirs: ["vcu_dec"],
+    // vcu-ctrl-sw headers need its config.h and 64-bit setting (as its own build, vcu_ctrlsw_defaults)
+    cflags: [
+        "-include config.h",
+        "-DAL_ENABLE_64BIT=1",
+        "-Wall",
+        "-Werror",
+    ],
+    header_libs: ["libsystem_headers"],
+    static_libs: ["liballegro_decode"],
+    shared_libs: [
+        "libcodec2_soft_common",
+        "libcutils",
+        "libsfplugin_ccodec_utils",
+        "libstagefright_foundation",
     ],
 }
 
