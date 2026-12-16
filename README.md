@@ -52,11 +52,15 @@ configuration has the same Android, kernel, boot flow, R5F and EEPROM support; o
     - No hardware video codecs (software codecs only), no PL compositor
     - Video playback: H.264 720p30 at 24 frames/s, HEVC 1080p30 at 12 frames/s (software decoders, below real time)
   - **zcu104_vcu** (`ZCU104_PL=zcu104_vcu`, the default): supported
-    - Everything in this README
-    - VCU H.264 encoder and H.264/HEVC decoder in MediaCodec
+    - Everything in this README except HDMI output and input (those are `zcu104_trd`)
+    - VCU H.264 encoder and H.264/HEVC decoder in MediaCodec (zero-copy; decoder only takes contiguous buffers it
+      can address)
     - PL 8-plane display compositor
     - PL RGBA->NV12 converter
-    - Prebuilt design included (`bootfw/xsa/zcu104_vcu.xsa`, bitstream also in `bitstreams/`)
+    - USB webcams as Android cameras (external camera HAL, SELinux enforcing)
+    - Settings > About shows the loaded bitstream: "ZCU104 · Bitstream: VCU, built ..."
+    - Prebuilt design included (`bootfw/xsa/zcu104_vcu.xsa`, bitstream also in `bitstreams/`); its PS setup
+      (DDR4-2400) is also used by `zcu104_trd`
     - No PL pins and no PL DDR: any stock ZCU104
     - Video playback: H.264 720p30 at 30, HEVC 1080p30 at 30, H.264 1080p60 at 40 frames/s (VCU, full rate up to
       1080p30)
