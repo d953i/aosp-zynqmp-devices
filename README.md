@@ -37,18 +37,39 @@ Next Player playing an HEVC 1080p30 clip in the VCU decoder. The cursor is a vir
 Android 17 QPR2 on Google's Android common kernel 6.18, SELinux enforcing, with the ZynqMP's hardware put to work:
 video encode and decode in the VCU, display composition in the PL, the Cortex-R5F cores as an Android service.
 
-### Supported configurations
+### Supported Board/Configuration
 
-One Android product (`zcu104`) for every configuration; the configuration picks the PL (FPGA) design that BOOT.BIN
-loads and the device tree that matches it (`ZCU104_PL` in `scripts/zcu104_pl.conf`, see [Build](#4-build)).
+One Android product per board; on the ZCU104 the configuration picks the PL (FPGA) design that BOOT.BIN loads and
+the device tree that matches it (`ZCU104_PL` in `scripts/zcu104_pl.conf`, see [Build](#4-build)). Every
+configuration has the same Android, kernel, boot flow, R5F and EEPROM support; only the PL hardware differs.
 
-| Configuration | `ZCU104_PL=` | Status | Video playback, frames/s | What you get |
-|---|---|---|---|---|
-| **zcu104** (CPU only) | empty | supported | H.264 720p30: 24<br>HEVC 1080p30: 12<br>(software decoders, below real time) | The processing system only, no bitstream: Android on the A53s, Mali-400 composition, DisplayPort with audio and brightness, R5F, EEPROM, Ethernet, USB, SATA. No hardware video codecs (software codecs only), no PL compositor. For bring-up, or as the base for your own PL design. |
-| **zcu104_vcu** | `zcu104_vcu` (default) | supported | H.264 720p30: 30<br>HEVC 1080p30: 30<br>H.264 1080p60: 40<br>(VCU, full rate up to 1080p30) | Everything in this README: VCU H.264 encoder and H.264/HEVC decoder in MediaCodec, 8-plane PL display compositor, PL RGBA->NV12 converter. Prebuilt design included (`bootfw/xsa/zcu104_vcu.xsa`, bitstream also in `bitstreams/`), no PL pins and no PL DDR: any stock ZCU104. |
-| **zcu104_trd** | `zcu104_trd` | supported, AMD's design not included | as CPU only<br>(software decoders) | AMD's ZCU104 VCU HDMI ROI targeted reference design (TRD) 2020.2: HDMI input as an Android camera (HDMI Input app: view and record), HDMI output as a second display next to DisplayPort, VCU H.264 encoder. You download the design from AMD yourself (AMD account); its HDMI cores carry an evaluation licence and **stop after about 4 hours** until the next reboot. See [PL design `zcu104_trd`](#pl-design-zcu104_trd). |
+- **AMD ZCU104** (product `zcu104`)
+  - **zcu104** (CPU only, `ZCU104_PL=` empty): supported
+    - The processing system only, no bitstream: for bring-up, or as the base for your own PL design
+    - Android on the A53s, Mali-400 composition
+    - DisplayPort with audio and brightness
+    - R5F, EEPROM, Ethernet, USB, SATA
+    - No hardware video codecs (software codecs only), no PL compositor
+    - Video playback: H.264 720p30 at 24 frames/s, HEVC 1080p30 at 12 frames/s (software decoders, below real time)
+  - **zcu104_vcu** (`ZCU104_PL=zcu104_vcu`, the default): supported
+    - Everything in this README
+    - VCU H.264 encoder and H.264/HEVC decoder in MediaCodec
+    - PL 8-plane display compositor
+    - PL RGBA->NV12 converter
+    - Prebuilt design included (`bootfw/xsa/zcu104_vcu.xsa`, bitstream also in `bitstreams/`)
+    - No PL pins and no PL DDR: any stock ZCU104
+    - Video playback: H.264 720p30 at 30, HEVC 1080p30 at 30, H.264 1080p60 at 40 frames/s (VCU, full rate up to
+      1080p30)
+  - **zcu104_trd** (`ZCU104_PL=zcu104_trd`): supported, AMD's design not included (You have to download from AMD)
+    - AMD's ZCU104 VCU HDMI ROI targeted reference design (TRD) 2020.2 (latest released)
+    - HDMI input as an Android camera (HDMI Input app: view and record)
+    - HDMI output as a second display next to DisplayPort
+    - VCU H.264 encoder
+    - You download the design from AMD yourself (AMD account)
+    - Its HDMI cores carry an evaluation licence and **stop after about 4 hours** until the next reboot
+    - Video playback: as CPU only (software decoders)
+    - See [PL design `zcu104_trd`](#pl-design-zcu104_trd)
 
-Every configuration has the same Android, kernel, boot flow, R5F and EEPROM support; only the PL hardware differs.
 Frames/s: the demo clips shown by Next Player on the 1280x720 screen (VCU), and how fast the software decoders
 decode them (CPU only); details in [PL design `zcu104_vcu`](#pl-design-zcu104_vcu).
 
@@ -56,8 +77,8 @@ decode them (CPU only); details in [PL design `zcu104_vcu`](#pl-design-zcu104_vc
 
 | | |
 |---|---|
-| **Board** | AMD ZCU104 (rev C / 1.x), XCZU7EV-2-FFVC1156: 4x Cortex-A53, 2x Cortex-R5F, Mali-400 MP2, VCU, 504K logic cells |
-| **Android** | AOSP 17 QPR2 (`android17-qpr2-release`), `zcu104-cp4a-userdebug`, 64-bit only, target level 202604, API 37 |
+| **Board** | AMD/Xilinx ZCU104, XCZU7EV-2-FFVC1156: 4x Cortex-A53, 2x Cortex-R5F, Mali-400 MP2, VCU, 504K logic cells |
+| **Android** | AOSP 17 QPR2 (`android17-qpr2-release`), 64-bit only, target level 202604, API 37 |
 | **Kernel** | ACK android17-6.18 (`gki_defconfig` + Android base config + a ZynqMP fragment), one Image, drivers built in |
 | **Boot** | AMD `xilinx_v2026.2` FSBL, PMU firmware, TF-A, U-Boot with Android A/B slots and fastboot over Ethernet |
 | **Storage** | microSD card or M.2 SATA SSD for Android (BOOT.BIN always on the SD card); metadata encryption + FBE v2 |
@@ -66,25 +87,24 @@ decode them (CPU only); details in [PL design `zcu104_vcu`](#pl-design-zcu104_vc
 
 | Hardware | Android |
 |---|---|
-| **DisplayPort** (PS DPSUB) | every mode in the monitor's EDID, 1280x720 by default; drm_hwcomposer on the PL compositor's planes (zcu104_vcu) |
+| **DisplayPort** (PS DPSUB) | every mode in the monitor's EDID, 1280x720 by default |
 | **DisplayPort audio** | the monitor's speakers are Android's audio output |
-| **Monitor brightness** | Android's brightness slider sets the monitor's luminance over DDC/CI (kernel backlight driver) |
+| **Monitor brightness** | brightness slider sets the monitor's luminance over DDC/CI (kernel backlight driver) |
 | **GPU** | Mali-400 MP2 with Mesa lima (OpenGL ES 2.0), GloDroid's minigbm gralloc |
-| **VCU encoder** (zcu104_vcu) | H.264 in MediaCodec (`c2.v4l2.avc.encoder`), fed by the PL RGBA->NV12 converter: screen recording, scrcpy |
-| **VCU decoder** (zcu104_vcu) | H.264 / HEVC in MediaCodec (`c2.vcu.avc.decoder`, `c2.vcu.hevc.decoder`), 8-bit 4:2:0, zero-copy, bit-exact |
+| **VCU encoder** | H.264 in MediaCodec, fed by the PL RGBA->NV12 converter: screen recording, scrcpy |
+| **VCU decoder** | H.264 / HEVC in MediaCodec, 8-bit 4:2:0, zero-copy, bit-exact |
 | **Cortex-R5F** | both cores as remoteproc, core 0 with rpmsg firmware, AIDL HAL `vendor.amd.hardware.rpu` |
-| **Board EEPROM** | board serial number as the Android serial number (`adb devices`, Settings); AIDL HAL `vendor.amd.hardware.eeprom` |
+| **Board EEPROM** | board serial number as the Android serial number (`adb devices`, Settings); AIDL HAL |
 | **Ethernet** | GEM3 1 Gbit/s, DHCP; MAC address from the board EEPROM; adb over TCP |
 | **USB 3.0 host** | keyboard, mouse, storage, UVC webcams (external camera provider) |
 | **M.2 SATA** | Android on an SSD, fastboot writes it over Ethernet |
 | **Serial console** | USB-UART, 115200 8N1 |
-| **HDMI output** (zcu104_trd) | second Android display through AMD's video mixer and HDMI 2.0 TX subsystem (evaluation licence: ~4 h) |
-| **HDMI input** (zcu104_trd) | camera for Android apps through the external camera HAL (HDMI 2.0 RX subsystem, VPSS scaler, frame buffer write), HDMI Input app |
+| **HDMI output** (zcu104_trd) | second display through video mixer (time limited evaluation licence) |
+| **HDMI input** (zcu104_trd) | camera for apps through external camera HAL or HDMI Input app |
 
 ### PL design `zcu104_vcu`
 
-The default PL design (`scripts/zcu104_pl.conf`, prebuilt `bootfw/xsa/zcu104_vcu.xsa`) uses no PL pins and no PL
-DDR: it runs on any stock ZCU104.
+The PL design (`scripts/zcu104_pl.conf`, prebuilt `bootfw/xsa/zcu104_vcu.xsa`) uses no PL pins/no PL DDR.
 
 - **8-plane display compositor** (DRM device `pl-compositor`, live input of the PS DisplayPort): drm_hwcomposer puts
   the Android layers on hardware planes, so the Mali-400 no longer composes the screen (wallpaper, launcher, apps and
@@ -238,7 +258,7 @@ Options (environment variables, e.g. `JOBS=8 ./a17_6_build.sh zcu104`):
 - `ToolsPath=<Vivado 2025.2 folder>` for `a17_5`.
 - `CHROME_APK=<path>` for `a17_3`: Google Chrome preinstalled in the image, from an arm64 standalone APK you
   downloaded yourself (`common/shared/apps/google_chrome/README.md` says which one and how to check it).
-- Configuration ([Supported configurations](#supported-configurations)): `ZCU104_PL` in `zcu104_pl.conf` in this
+- Configuration ([Supported Board/Configuration](#supported-boardconfiguration)): `ZCU104_PL` in `zcu104_pl.conf` in this
   folder (empty for CPU only, `zcu104_vcu`, the default, or `zcu104_trd` with AMD's XSA, see
   [PL design `zcu104_trd`](#pl-design-zcu104_trd)), or as a variable (`ZCU104_PL= ./a17_4_kernel.sh zcu104`,
   the same for `a17_5`). After changing it run `a17_4` to `a17_7` again and flash **all** images: BOOT.BIN (bitstream) and the device tree must match, the PL
