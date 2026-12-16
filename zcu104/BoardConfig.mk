@@ -20,7 +20,8 @@ include device/amd/common/shared/eeprom/BoardConfig.mk
 
 # PL design of the build (ZCU104_PL, written by a17_4_kernel.sh): with the VCU, the Codec2 V4L2 service's sepolicy
 -include vendor/amd/zcu104/kernel/pl.mk
-ifneq ($(filter zcu104_vcu,$(AMD_ZCU104_PL)),)
+# (zcu104_vcu and AMD's HDMI TRD zcu104_trd both have the VCU)
+ifneq ($(filter zcu104_vcu zcu104_trd,$(AMD_ZCU104_PL)),)
 include device/amd/common/shared/media/codec2_v4l2/BoardConfig.mk
 # VCU encode needs contiguous memory on top of the display's (no IOMMU): scrcpy 1080p takes ~200 MB of CMA (virtual
 # display + NV12 + bitstream pool + reference frames) while ~350 MB are in use at idle (minigbm puts scanout-capable

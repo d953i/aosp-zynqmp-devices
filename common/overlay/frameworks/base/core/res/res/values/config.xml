@@ -28,4 +28,9 @@
          scaler), so the wallpaper and the launcher above it were composed on the GPU every frame. 1.0 also saves
          the GPU scaling pass on CPU-only builds. Launcher3 reads this same value. -->
     <item name="config_wallpaperMaxScale" format="float" type="dimen">1.0</item>
+
+    <!-- External displays on at connect (2026-12-16): the ZCU104 HDMI TRD's HDMI TX (mixer card) came up as display
+         2 with state OFF, the mixer stopped after the boot animation, and only "cmd display enable-display 2" or the
+         connect prompt turned it on (ExternalDisplayPolicy.shouldAutoEnable). A board has no one to answer that. -->
+    <bool name="config_external_display_auto_enable">true</bool>
 </resources>

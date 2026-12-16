@@ -35,6 +35,14 @@ PRODUCT_COPY_FILES += \
     device/amd/common/fstab.common:$(TARGET_COPY_OUT_VENDOR_RAMDISK)/first_stage_ramdisk/fstab.$(TARGET_HARDWARE) \
     device/amd/common/fstab.common:$(TARGET_COPY_OUT_VENDOR)/etc/fstab.$(TARGET_HARDWARE)
 
+# Vendor and boot security patch levels = the platform's (as cuttlefish shared/device.mk). Without them
+# ro.vendor.build.security_patch was empty and ro.vendor.boot_security_patch missing, and the KeyMint HAL could not
+# tell Keystore its patch levels ("Failed to retrieve boot patchlevel", "failed to match patchlevel regex", 2026-12-15).
+VENDOR_SECURITY_PATCH = $(PLATFORM_SECURITY_PATCH)
+BOOT_SECURITY_PATCH = $(PLATFORM_SECURITY_PATCH)
+PRODUCT_VENDOR_PROPERTIES += \
+    ro.vendor.boot_security_patch=$(BOOT_SECURITY_PATCH)
+
 # zram
 PRODUCT_VENDOR_PROPERTIES += \
     persist.sys.zram_enabled=1

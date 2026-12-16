@@ -1,0 +1,57 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] drm: xlnx_pl: mixer: black master frames from CRTC enable
+
+Follow-up to 0016: the composer enabled the CRTC without reaching the primary plane path, so the black master
+frames never started and the mixer still produced no frame. Start them when the CRTC is switched on, before the
+mixer starts, and log the primary plane updates and the black frame results.
+
+---
+--- a/drivers/gpu/drm/xlnx_pl/xlnx_mixer.c	2026-12-12 11:37:49.175510483 -0500
++++ b/drivers/gpu/drm/xlnx_pl/xlnx_mixer.c	2026-12-12 11:37:49.175583846 -0500
+@@ -1489,9 +1489,16 @@
+ 		 * stream forever: no done interrupt, "flip_done timed out" (2026-12-12). Disabled, the
+ 		 * mixer draws its background color under the overlay layers.
+ 		 */
+-		if (!master->hw_config.is_streaming || master->layer_regs.is_active ||
+-		    !xlnx_mix_master_bg_start(mixer, width, height))
++		if (!master->hw_config.is_streaming || master->layer_regs.is_active) {
+ 			xlnx_mix_layer_enable(mixer_hw, XVMIX_LAYER_MASTER);
++		} else {
++			int bg = xlnx_mix_master_bg_start(mixer, width, height);
++
++			if (!bg)
++				xlnx_mix_layer_enable(mixer_hw, XVMIX_LAYER_MASTER);
++			pr_info_ratelimited("xlnx-mixer: primary layer %d %ux%u, black master frames: %d\n",
++					    layer_id, width, height, bg);
++		}
+ 	}
+ 	if (layer_id != XVMIX_LAYER_MASTER && layer_id < mixer_hw->max_layers) {
+ 		ret = xlnx_mix_set_layer_window(mixer_hw, layer_id, crtc_x,
+@@ -3213,9 +3220,26 @@
+ static void xlnx_mix_dpms(struct xlnx_mix *mixer, int dpms)
+ {
+ 	switch (dpms) {
+-	case DRM_MODE_DPMS_ON:
++	case DRM_MODE_DPMS_ON: {
++		struct drm_display_mode *mode =
++			&mixer->crtc.crtc.state->adjusted_mode;
++		int ret;
++
++		/*
++		 * The composer may enable the CRTC before (or without) a framebuffer on the primary
++		 * plane; the mixer then has to run on the black master frames alone (2026-12-12: no
++		 * "master layer" frames, flip_done timeouts, the HDMI display dropped by drm_hwcomposer).
++		 */
++		ret = xlnx_mix_master_bg_start(mixer, mode->hdisplay,
++					       mode->vdisplay);
++		if (!ret)
++			xlnx_mix_layer_enable(&mixer->mixer_hw,
++					      XVMIX_LAYER_MASTER);
++		pr_info("xlnx-mixer: crtc on %ux%u, black master frames: %d\n",
++			mode->hdisplay, mode->vdisplay, ret);
+ 		xlnx_mix_start(&mixer->mixer_hw);
+ 		break;
++	}
+ 	default:
+ 		xlnx_mix_master_bg_stop(mixer);
+ 		xlnx_mix_stop(&mixer->mixer_hw);

@@ -1,0 +1,82 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] media: vcu-al5d: reject dma-bufs the VCU cannot address
+
+The VCU has no IOMMU and gets one bus address per buffer, but the driver took the first scatter-gather entry of an
+imported dma-buf without looking at the rest: a buffer in several pieces (system heap, shmem) would be decoded into
+the memory behind its first piece, overwriting other pages. Check that the mapping is one contiguous range that covers
+the whole buffer and lies below 4 GiB (32-bit bus addresses); fail the import (-EINVAL, logged) otherwise. The driver's
+own buffers (one dma_alloc_coherent block) are contiguous by construction and skip the check. Gralloc's NV12 buffers
+(KMS dumb buffers in CMA) pass.
+
+diff --git a/drivers/media/platform/vcu-al5d/common/al_dmabuf.c b/drivers/media/platform/vcu-al5d/common/al_dmabuf.c
+--- a/drivers/media/platform/vcu-al5d/common/al_dmabuf.c
++++ b/drivers/media/platform/vcu-al5d/common/al_dmabuf.c
+@@ -364,6 +364,43 @@ int al5_allocate_dmabuf(struct device *dev, size_t size, s32 *fd)
+ }
+ EXPORT_SYMBOL_GPL(al5_allocate_dmabuf);
+ 
++/*
++ * The VCU has no IOMMU and gets one bus address per buffer: the dma-buf must be one contiguous range from that address
++ * (e.g. CMA). The driver used to take the first scatter-gather entry only, so a buffer in several pieces (a system
++ * heap or shmem buffer) was decoded into the memory behind its first piece: other pages silently overwritten.
++ */
++static int al5_sgt_check_contiguous(struct device *dev, struct dma_buf *dbuf, struct sg_table *sgt)
++{
++	struct scatterlist *sg;
++	dma_addr_t next = sg_dma_address(sgt->sgl);
++	size_t len = 0;
++	int i;
++
++	/* our own buffers: one dma_alloc_coherent block, every entry carries its base address (al5_dmabuf_map) */
++	if (dbuf->ops == &al5_dmabuf_ops)
++		return 0;
++
++	for_each_sgtable_dma_sg(sgt, sg, i) {
++		if (sg_dma_address(sg) != next) {
++			dev_err_ratelimited(dev, "dma-buf not contiguous (%u pieces): the VCU needs one block\n",
++					    sgt->nents);
++			return -EINVAL;
++		}
++		next += sg_dma_len(sg);
++		len += sg_dma_len(sg);
++	}
++	if (len < dbuf->size) {
++		dev_err_ratelimited(dev, "dma-buf mapping covers %zu of %zu bytes\n", len, dbuf->size);
++		return -EINVAL;
++	}
++	if (upper_32_bits(sg_dma_address(sgt->sgl)) || upper_32_bits(next - 1)) {
++		dev_err_ratelimited(dev, "dma-buf at %pad is above 4 GiB: the VCU has 32-bit addresses\n",
++				    &sg_dma_address(sgt->sgl));
++		return -EINVAL;
++	}
++	return 0;
++}
++
+ int al5_get_dmabuf_info(struct device *dev, s32 fd,
+ 			struct al5_buffer_info *info)
+ {
+@@ -386,8 +423,11 @@ int al5_get_dmabuf_info(struct device *dev, s32 fd,
+ 		goto fail_map;
+ 	}
+ 
+-	info->bus_address = sg_dma_address(sgt->sgl);
+-	info->size = dbuf->size;
++	err = al5_sgt_check_contiguous(dev, dbuf, sgt);
++	if (!err) {
++		info->bus_address = sg_dma_address(sgt->sgl);
++		info->size = dbuf->size;
++	}
+ 
+ 	dma_buf_unmap_attachment(attach, sgt, DMA_BIDIRECTIONAL);
+ fail_map:
+@@ -419,7 +459,9 @@ int al5_dmabuf_get_address(struct device *dev, s32 fd, u32 *bus_address)
+ 		goto fail_map;
+ 	}
+ 
+-	*bus_address = sg_dma_address(sgt->sgl);
++	err = al5_sgt_check_contiguous(dev, dbuf, sgt);
++	if (!err)
++		*bus_address = sg_dma_address(sgt->sgl);
+ 
+ 	dma_buf_unmap_attachment(attach, sgt, DMA_BIDIRECTIONAL);
+ fail_map:

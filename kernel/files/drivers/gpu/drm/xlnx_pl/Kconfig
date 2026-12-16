@@ -1,0 +1,67 @@
+# SPDX-License-Identifier: GPL-2.0
+# Xilinx DRM KMS framework for PL display pipelines (linux-xlnx drivers/gpu/drm/xlnx, imported by kernel/xlnx_import.sh)
+# and the HDMI 1.4/2.0 subsystems of hdmi-modules; separate from the ACK's mainline drivers/gpu/drm/xlnx (zynqmp-dpsub).
+
+config DRM_XLNX
+	tristate "Xilinx DRM KMS Driver (PL display pipelines)"
+	depends on DRM && OF && SND
+	select DRM_CLIENT_SELECTION
+	select DRM_KMS_HELPER
+	select DRM_KMS_DMA_HELPER
+	select DRM_GEM_DMA_HELPER
+	select SND_PCM_ELD
+	help
+	  Xilinx DRM KMS driver for soft display pipelines built from Xilinx IPs in the PL (video mixer + HDMI TX).
+
+config DRM_XLNX_BRIDGE
+	tristate "Xilinx DRM KMS bridge"
+	depends on DRM_XLNX
+	help
+	  Inter-module bridge interface of the Xilinx DRM drivers.
+
+config DRM_XLNX_BRIDGE_VTC
+	tristate "Xilinx DRM VTC Driver"
+	depends on DRM_XLNX
+	select DRM_XLNX_BRIDGE
+	select VIDEOMODE_HELPERS
+	help
+	  Video Timing Controller as a Xilinx DRM bridge.
+
+config DRM_XLNX_MIXER
+	tristate "Xilinx DRM Mixer Driver"
+	depends on DRM_XLNX
+	select VIDEOMODE_HELPERS
+	select DRM_BRIDGE_CONNECTOR
+	help
+	  Xilinx Video Mixer (v_mix) as the CRTC of a PL display pipeline.
+
+config XLNX_HDMI20_PHY
+	tristate "Xilinx Video PHY Controller (HDMI 1.4/2.0)"
+	depends on OF && HAS_IOMEM && COMMON_CLK
+	select GENERIC_PHY
+	help
+	  Video PHY Controller (vid_phy_controller) for the HDMI 1.4/2.0 RX/TX subsystems (Xilinx hdmi-modules).
+
+config XLNX_HDMI20_TX
+	tristate "Xilinx HDMI 1.4/2.0 TX Subsystem (DRM)"
+	depends on DRM_XLNX && XLNX_HDMI20_PHY
+	select DRM_XLNX_BRIDGE
+	select DRM_DISPLAY_HELPER
+	select DRM_DISPLAY_HDMI_HELPER
+	select HDMI
+	help
+	  HDMI 1.4/2.0 Transmitter Subsystem (v_hdmi_tx_ss) as a DRM encoder/connector (Xilinx hdmi-modules).
+
+config XLNX_HDMI20_RX
+	tristate "Xilinx HDMI 1.4/2.0 RX Subsystem (V4L2)"
+	depends on VIDEO_XILINX && XLNX_HDMI20_PHY
+	select HDMI
+	select V4L2_FWNODE
+	help
+	  HDMI 1.4/2.0 Receiver Subsystem (v_hdmi_rx_ss) as a V4L2 subdevice (Xilinx hdmi-modules).
+
+config XLNX_DP159
+	tristate "TI SN65DP159 HDMI retimer"
+	depends on I2C && COMMON_CLK
+	help
+	  TI SN65DP159 HDMI retimer on the HDMI TX path (ZCU104/ZCU106), driven by the Video PHY (Xilinx hdmi-modules).

@@ -1357,9 +1357,24 @@ public:
         return C2_OK;
     }
 
+    // The V4L2 store declares every V4L2 codec it knows (H.264/VP8/VP9/HEVC decoders, their secure variants, VP8/VP9
+    // encoders); clients then create an interface for each listed name, probing /dev/video* each time: "No supported
+    // profiles for H264 codec", "could not create interface for 'c2.v4l2.vp8.encoder'", 10 such names per codec list
+    // (2026-12-15, two codec lists at boot). The ZynqMP has no V4L2 decoder (the VCU decoders are ours, above), so
+    // pass on only the V4L2 encoders whose interface can be created, checked once.
     std::vector<std::shared_ptr<const C2Component::Traits>> listComponents() override {
         std::vector<std::shared_ptr<const C2Component::Traits>> list;
-        if (mOther) list = mOther->listComponents();
+        if (mOther) {
+            std::call_once(mOtherListOnce, [this] {
+                for (const auto& t : mOther->listComponents()) {
+                    if (!t || t->kind != C2Component::KIND_ENCODER) continue;
+                    std::shared_ptr<C2ComponentInterface> intf;
+                    if (mOther->createInterface(t->name, &intf) == C2_OK && intf) mOtherList.push_back(t);
+                    else ALOGI("not listed: %s (no interface)", t->name.c_str());
+                }
+            });
+            list = mOtherList;
+        }
         for (const Declaration& d : kDeclarations) {
             auto traits = std::make_shared<C2Component::Traits>();
             traits->name = d.name;
@@ -1412,6 +1427,8 @@ private:
     }
 
     const std::shared_ptr<C2ComponentStore> mOther;
+    std::once_flag mOtherListOnce;
+    std::vector<std::shared_ptr<const C2Component::Traits>> mOtherList;  // the V4L2 encoders that work
     const std::shared_ptr<C2ReflectorHelper> mHelper;
     const std::shared_ptr<C2ParamReflector> mReflector;
     std::atomic<c2_node_id_t> mNextId{0x1000};

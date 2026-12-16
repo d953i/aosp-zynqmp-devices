@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright (C) 2026 Dmitriy Ivashin
+     SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.amd.hdmiinput">
+
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera.external" android:required="false" />
+
+    <application
+        android:label="HDMI Input"
+        android:icon="@android:drawable/ic_menu_camera"
+        android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:screenOrientation="landscape"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

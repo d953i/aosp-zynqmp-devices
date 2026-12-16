@@ -1,0 +1,73 @@
+--- a/drivers/gpu/drm/Kconfig
++++ b/drivers/gpu/drm/Kconfig
+@@ -386,6 +386,8 @@
+ 
+ source "drivers/gpu/drm/xlnx/Kconfig"
+ 
++source "drivers/gpu/drm/xlnx_pl/Kconfig"
++
+ source "drivers/gpu/drm/gud/Kconfig"
+ 
+ source "drivers/gpu/drm/sitronix/Kconfig"
+--- a/drivers/gpu/drm/Makefile
++++ b/drivers/gpu/drm/Makefile
+@@ -228,6 +228,7 @@
+ obj-$(CONFIG_DRM_MCDE) += mcde/
+ obj-$(CONFIG_DRM_TIDSS) += tidss/
+ obj-y			+= xlnx/
++obj-y			+= xlnx_pl/
+ obj-y			+= gud/
+ obj-$(CONFIG_DRM_HYPERV) += hyperv/
+ obj-y			+= sitronix/
+--- a/drivers/dma/Kconfig
++++ b/drivers/dma/Kconfig
+@@ -717,6 +717,13 @@
+ 	  the scatter gather interface with multiple channels independent
+ 	  configuration support.
+ 
++config XILINX_FRMBUF
++	tristate "Xilinx Framebuffer"
++	depends on OF && HAS_IOMEM
++	select DMA_ENGINE
++	help
++	  Enable support for Xilinx Framebuffer DMA (v_frmbuf_rd / v_frmbuf_wr, linux-xlnx).
++
+ config XILINX_XDMA
+ 	tristate "Xilinx DMA/Bridge Subsystem DMA Engine"
+ 	depends on HAS_IOMEM
+--- a/drivers/dma/xilinx/Makefile
++++ b/drivers/dma/xilinx/Makefile
+@@ -1,5 +1,6 @@
+ # SPDX-License-Identifier: GPL-2.0-only
+ obj-$(CONFIG_XILINX_DMA) += xilinx_dma.o
++obj-$(CONFIG_XILINX_FRMBUF) += xilinx_frmbuf.o
+ obj-$(CONFIG_XILINX_XDMA) += xdma.o
+ obj-$(CONFIG_XILINX_ZYNQMP_DMA) += zynqmp_dma.o
+ obj-$(CONFIG_XILINX_ZYNQMP_DPDMA) += xilinx_dpdma.o
+--- a/drivers/clk/Kconfig
++++ b/drivers/clk/Kconfig
+@@ -548,6 +548,14 @@
+ source "drivers/clk/uniphier/Kconfig"
+ source "drivers/clk/visconti/Kconfig"
+ source "drivers/clk/x86/Kconfig"
++config COMMON_CLK_IDT8T49N24X
++	tristate "Clock driver for IDT 8T49N24x"
++	depends on I2C
++	depends on OF
++	select REGMAP_I2C
++	help
++	  IDT 8T49N241 universal frequency translator (linux-xlnx; ZCU104/ZCU106 HDMI reference clock).
++
+ source "drivers/clk/xilinx/Kconfig"
+ source "drivers/clk/zynqmp/Kconfig"
+ 
+--- a/drivers/clk/Makefile
++++ b/drivers/clk/Makefile
+@@ -88,6 +88,7 @@
+ obj-$(CONFIG_COMMON_CLK_RP1)            += clk-rp1.o
+ obj-$(CONFIG_COMMON_CLK_RPMI)		+= clk-rpmi.o
+ obj-$(CONFIG_COMMON_CLK_HI655X)		+= clk-hi655x.o
++obj-$(CONFIG_COMMON_CLK_IDT8T49N24X)	+= idt/
+ obj-$(CONFIG_COMMON_CLK_S2MPS11)	+= clk-s2mps11.o
+ obj-$(CONFIG_COMMON_CLK_SCMI)           += clk-scmi.o
+ obj-$(CONFIG_COMMON_CLK_SCPI)           += clk-scpi.o

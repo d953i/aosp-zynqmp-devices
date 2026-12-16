@@ -1,0 +1,123 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] drm: xlnx_pl: mixer: black master frames behind a run-time switch
+
+Patches 0016/0017 (black frames streamed into the TRD's master layer through v_frmbuf_rd) hard-locked the CPU on
+2026-12-12, cause unknown. Applied again on top of them: the black frames start only with the module parameter
+master_black_frames set (default off, writable at run time), and each step logs, so the hang can be found on the
+serial console without a board that hangs at every boot. Also dump_regs (write-only): prints the mixer,
+v_frmbuf_rd, HDMI TX and Video PHY registers, for the TRD without /dev/mem; "w <addr> <value>" writes one
+register in the TRD's PL range 0xa0000000-0xa02fffff first.
+
+---
+--- a/drivers/gpu/drm/xlnx_pl/xlnx_mixer.c	2026-12-16 05:46:57.867866930 -0500
++++ b/drivers/gpu/drm/xlnx_pl/xlnx_mixer.c	2026-12-16 05:46:57.870612553 -0500
+@@ -41,6 +41,71 @@
+ #include "xlnx_crtc.h"
+ #include "xlnx_drv.h"
+ 
++/*
++ * Black frames into a streaming master layer without framebuffer (ZCU104 VCU HDMI TRD, xlnx_mix_master_bg_start).
++ * On 2026-12-12 they hard-locked the CPU with nothing on the console we had: off by default, so the board boots as
++ * without them, and switched on at run time (/sys/module/xlnx_mixer/parameters/master_black_frames, then a
++ * modeset) while the serial console records where it stops.
++ */
++static bool master_black_frames;
++module_param(master_black_frames, bool, 0644);
++MODULE_PARM_DESC(master_black_frames, "stream black frames into a streaming master layer without framebuffer");
++
++/*
++ * Debug for the ZCU104 VCU HDMI TRD (no /dev/mem in Android): writing dump_regs prints the mixer, v_frmbuf_rd,
++ * HDMI TX core (PIO_IN +0x64: link/video ready, bridge locked/overflow/underflow) and Video PHY registers (PLL
++ * reset/lock, TX init, interrupts, clock detector with the measured TX reference clock at +0x20c). TRD addresses,
++ * known registers only. Not the TX VTC (+0x10000 of the TX subsystem): it is in the video clock domain, and without
++ * a TX video clock its read is an external abort (kernel panic, 2026-12-16).
++ */
++static int xlnx_mix_dump_regs(const char *val, const struct kernel_param *kp)
++{
++	static const struct { const char *name; u32 base; u32 off; u32 len; } r[] = {
++		{ "mixer", 0xa00c0000, 0x00, 0x50 },
++		{ "frmbuf_rd", 0xa00a0000, 0x00, 0x40 },
++		{ "hdmitx", 0xa0000000, 0x00, 0x08 },
++		{ "hdmitx", 0xa0000000, 0x40, 0x30 },
++		{ "vphy", 0xa0200000, 0x00, 0x30 },
++		{ "vphy", 0xa0200000, 0x70, 0x10 },
++		{ "vphy", 0xa0200000, 0x110, 0x20 },
++		{ "vphy", 0xa0200000, 0x200, 0x20 },
++	};
++	unsigned int i, o;
++	unsigned int wa, wv;
++
++	/* "w <addr> <value>": one 32-bit register write in the TRD's PL range first (debug of the VPHY clock detector) */
++	if (sscanf(val, "w %x %x", &wa, &wv) == 2) {
++		void __iomem *p;
++
++		if (wa < 0xa0000000 || wa >= 0xa0300000 || (wa & 3))
++			return -EINVAL;
++		p = ioremap(wa, 4);
++		if (!p)
++			return -ENOMEM;
++		writel(wv, p);
++		pr_info("xlnx-mixer regs write %08x <- %08x, reads %08x\n", wa, wv, readl(p));
++		iounmap(p);
++		return 0;
++	}
++
++	for (i = 0; i < ARRAY_SIZE(r); i++) {
++		void __iomem *p = ioremap(r[i].base + r[i].off, r[i].len);
++
++		if (!p)
++			continue;
++		for (o = 0; o < r[i].len; o += 16)
++			pr_info("xlnx-mixer regs %-9s +%03x: %08x %08x %08x %08x\n", r[i].name, r[i].off + o,
++				readl(p + o), o + 4 < r[i].len ? readl(p + o + 4) : 0,
++				o + 8 < r[i].len ? readl(p + o + 8) : 0, o + 12 < r[i].len ? readl(p + o + 12) : 0);
++		iounmap(p);
++	}
++	return 0;
++}
++
++static const struct kernel_param_ops xlnx_mix_dump_ops = {
++	.set = xlnx_mix_dump_regs,
++};
++module_param_cb(dump_regs, &xlnx_mix_dump_ops, NULL, 0200);
+ /**************************** Register Data **********************************/
+ #define XVMIX_AP_CTRL			0x00000
+ #define XVMIX_GIE			0x00004
+@@ -1071,9 +1136,11 @@
+ 
+ 	if (!mixer->bg_feeding)
+ 		return;
++	pr_info("xlnx-mixer: master layer: stopping the black frames\n");
+ 	if (chan)
+ 		dmaengine_terminate_sync(chan);
+ 	mixer->bg_feeding = false;
++	pr_info("xlnx-mixer: master layer: black frames stopped\n");
+ }
+ 
+ static int xlnx_mix_master_bg_start(struct xlnx_mix *mixer, u32 width,
+@@ -1084,6 +1151,8 @@
+ 	struct dma_async_tx_descriptor *desc;
+ 	size_t size = (size_t)width * height * 3;
+ 
++	if (!master_black_frames)
++		return -EPERM;
+ 	if (!chan || !master->mixer_layer->hw_config.is_streaming ||
+ 	    master->mixer_layer->layer_regs.is_active || !width || !height)
+ 		return -ENODEV;
+@@ -1111,6 +1180,8 @@
+ 		mixer->bg_size = size;
+ 	}
+ 	memset(mixer->bg_vaddr, 0, size);
++	pr_info("xlnx-mixer: master layer: black buffer %pad, %zu bytes, %s\n", &mixer->bg_dma, size,
++		dma_chan_name(chan));
+ 
+ 	mixer->bg_xt->src_start = mixer->bg_dma;
+ 	mixer->bg_xt->numf = height;
+@@ -1128,6 +1199,7 @@
+ 		return -EIO;
+ 	}
+ 	dmaengine_submit(desc);
++	pr_info("xlnx-mixer: master layer: issuing the black frame DMA\n");
+ 	dma_async_issue_pending(chan);
+ 	mixer->bg_width = width;
+ 	mixer->bg_height = height;

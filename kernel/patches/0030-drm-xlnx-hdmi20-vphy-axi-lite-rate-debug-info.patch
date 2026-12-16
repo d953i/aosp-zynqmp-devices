@@ -1,0 +1,85 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] drm: xlnx_pl: hdmi20: vphy: AXI-Lite rate before the init, no out-of-bounds debug read
+
+The vphy_info sysfs files of the HDMI TX and RX drivers call XVphy_HdmiDebugInfo with XVPHY_CHANNEL_ID_CHA, and the
+TX/RX state switches index Plls[XVPHY_CH2IDX(ChId)] = Plls[6] of a 6-entry array: UBSAN panics the kernel on every
+read. Use lane 1's slot for CHA (the interrupt handlers set the state of all lanes together).
+
+The VPHY probes early, and on the ZCU104 TRD its AXI-Lite clock (a fixed factor of the firmware clock PL0_REF)
+was still an orphan with rate 0 then. The clock detector's frequency window and the TX/RX timers are derived from
+that rate: window 0, no reference clock measurement, no TX timer, no QPLL lock, no HDMI TX link. Defer the probe
+while the rate is 0. Log the rate and the window after the init, and write the window again if it does not hold.
+
+---
+--- a/drivers/gpu/drm/xlnx_pl/hdmi20/phy-xilinx-vphy/xvphy_hdmi.c	2026-12-16 05:46:57.889680197 -0500
++++ b/drivers/gpu/drm/xlnx_pl/hdmi20/phy-xilinx-vphy/xvphy_hdmi.c	2026-12-16 05:46:57.890058399 -0500
+@@ -2466,6 +2466,12 @@
+ 	u8 UsesQpll0 = 0;
+ #endif
+ 	u8 TxUsesPll0 = 0;
++	/*
++	 * The TX/RX state is kept per lane (CH1..CH4). The callers pass XVPHY_CHANNEL_ID_CHA (7), and
++	 * XVPHY_CH2IDX(CHA) = 6 is one past Plls[6]: a UBSAN array-index-out-of-bounds panic on every read of
++	 * vphy_info (ZCU104 HDMI TRD, 2026-12-16). Read lane 1's state for CHA, as the driver sets all lanes alike.
++	 */
++	u8 StIdx = XVPHY_CH2IDX((ChId == XVPHY_CHANNEL_ID_CHA) ? XVPHY_CHANNEL_ID_CH1 : ChId);
+ 
+ 	ChPtr = &InstancePtr->Quads[QuadId].Plls[0];
+ 
+@@ -2566,7 +2572,7 @@
+ 	if (XVphy_IsHDMI(InstancePtr, XVPHY_DIR_TX)) {
+ 		strSize += scnprintf(buff+strSize, buff_size-strSize,
+ 			"TX state: ");
+-		switch (InstancePtr->Quads[QuadId].Plls[XVPHY_CH2IDX(ChId)].TxState) {
++		switch (InstancePtr->Quads[QuadId].Plls[StIdx].TxState) {
+ 		case (XVPHY_GT_STATE_IDLE):
+ 			strSize += scnprintf(buff+strSize, buff_size-strSize,
+ 				"idle\n");
+@@ -2614,7 +2620,7 @@
+ 	if (XVphy_IsHDMI(InstancePtr, XVPHY_DIR_RX)) {
+ 		strSize += scnprintf(buff+strSize, buff_size-strSize,
+ 			"RX state: ");
+-		switch (InstancePtr->Quads[QuadId].Plls[XVPHY_CH2IDX(ChId)].RxState) {
++		switch (InstancePtr->Quads[QuadId].Plls[StIdx].RxState) {
+ 		case (XVPHY_GT_STATE_IDLE):
+ 			strSize += scnprintf(buff+strSize, buff_size-strSize,
+ 				"idle\n");
+--- a/drivers/gpu/drm/xlnx_pl/hdmi20/phy-vphy.c	2026-12-16 05:46:57.891509255 -0500
++++ b/drivers/gpu/drm/xlnx_pl/hdmi20/phy-vphy.c	2026-12-16 05:46:57.891640986 -0500
+@@ -714,6 +714,16 @@
+ 		return ret;
+ 	}
+ 	axi_lite_rate = clk_get_rate(vphydev->axi_lite_clk);
++	/*
++	 * The clock detector measures the TX/RX reference clocks over a window of AxiLiteClkFreq AXI-Lite cycles, and the
++	 * TX/RX timers count AxiLiteClkFreq / 1000. The VPHY probes early: on the ZCU104 HDMI TRD (2026-12-16) its
++	 * AXI-Lite clock, a fixed factor of the firmware clock PL0_REF, was still an orphan then, rate 0. The window was
++	 * 0 (TX reference "4096 Hz" for 74.25 MHz), no TX timer event, no QPLL lock, no HDMI TX link. Wait for the rate.
++	 */
++	if (!axi_lite_rate) {
++		clk_disable_unprepare(vphydev->axi_lite_clk);
++		return dev_err_probe(&pdev->dev, -EPROBE_DEFER, "AXI-Lite clock rate 0, deferred\n");
++	}
+ 	dev_dbg(vphydev->dev,"AXI Lite clock rate = %lu Hz\n", axi_lite_rate);
+ 
+ 	/* set axi-lite clk in configuration data */
+@@ -782,6 +792,19 @@
+ 		return ENODEV;
+ 	}
+ 
++	/* the clock detector window, written in the init above: must hold the AXI-Lite rate (see the rate check) */
++	if (vphydev->isvphy) {
++		u32 to = XVphy_ReadReg(vphydev->xvphy.Config.BaseAddr, XVPHY_CLKDET_FREQ_TMR_TO_REG);
++
++		dev_info(vphydev->dev, "AXI-Lite clock %lu Hz, clock detector window %u\n", axi_lite_rate, to);
++		if (to != vphydev->xvphy.Config.AxiLiteClkFreq) {
++			dev_warn(vphydev->dev, "clock detector window %u, not %u: written again\n", to,
++				 vphydev->xvphy.Config.AxiLiteClkFreq);
++			XVphy_WriteReg(vphydev->xvphy.Config.BaseAddr, XVPHY_CLKDET_FREQ_TMR_TO_REG,
++				       vphydev->xvphy.Config.AxiLiteClkFreq);
++		}
++	}
++
+ 	if (vphydev->isvphy)
+ 		Data = XVphy_GetVersion(&vphydev->xvphy);
+ 	else

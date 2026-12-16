@@ -40,17 +40,28 @@ $(call inherit-product, device/amd/common/shared/rpu/device.mk)
 # Board ID EEPROM (at24): the vendor.amd.hardware.eeprom HAL and eeprom_tool
 $(call inherit-product, device/amd/common/shared/eeprom/device.mk)
 
+# Device name = model + the boot firmware's PL design and bitstream build time (Settings > About)
+$(call inherit-product, device/amd/common/shared/pl_info/device.mk)
+
 # Google Chrome preinstalled (/product/app/GoogleChrome) when its APK is in that module's prebuilt/ (not in git)
 $(call inherit-product-if-exists, device/amd/common/shared/apps/google_chrome/device.mk)
 
 # PL design of the build (ZCU104_PL in zcu104_pl.conf, written by a17_4_kernel.sh): with the VCU, the Codec2 V4L2
 # service so MediaCodec (scrcpy, screen recording, camera apps) gets the hardware H.264 encoder
 -include vendor/amd/zcu104/kernel/pl.mk
-# zcu104_vcu: VCU + rgba2nv12 + 8-plane compositor on a stock ZCU104
-ifneq ($(filter zcu104_vcu,$(AMD_ZCU104_PL)),)
+# zcu104_vcu (VCU + rgba2nv12 + 8-plane compositor on a stock ZCU104) and zcu104_trd (AMD's HDMI TRD, with the VCU)
+ifneq ($(filter zcu104_vcu zcu104_trd,$(AMD_ZCU104_PL)),)
 $(call inherit-product, device/amd/common/shared/media/codec2_v4l2/device.mk)
 # Video demo: Next Player + an H.264 and a HEVC clip (not there with DEMO_VIDEO=0 a17_3_prep_device.sh)
 $(call inherit-product-if-exists, device/amd/common/shared/media/demo_video/device.mk)
+endif
+# HDMI input (TRD HDMI RX through the external camera HAL, kernel patch 0031): viewer/recorder app
+ifeq ($(AMD_ZCU104_PL),zcu104_trd)
+$(call inherit-product, device/amd/common/shared/media/hdmi_input/device.mk)
+# The TRD video mixer's primary layer (HDMI TX) scans out ARGB8888 (DRM AR24) only: SurfaceFlinger composes in
+# BGRA_8888 (5) instead of RGBA_8888 (patches/frameworks/native/0001 makes it use this for physical displays,
+# patches/external/skia/0001 lets RenderEngine draw into BGRA buffers; kernel 0033: mixer alpha in the DRM range)
+PRODUCT_VENDOR_PROPERTIES += ro.surface_flinger.default_composition_pixel_format=5
 endif
 
 # Display: the DPSUB (no PL) or the PL display compositor (ZCU104_PL=zcu104_vcu, hdl/pl_compositor:

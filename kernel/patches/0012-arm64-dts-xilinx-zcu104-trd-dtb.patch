@@ -1,0 +1,14 @@
+Subject: arm64: dts: xilinx: build zynqmp-zcu104-revC-trd.dtb
+
+ZCU104 with AMD's VCU HDMI ROI TRD 2020.2 PL design (kernel/files/.../zynqmp-zcu104-revC-trd.dts, ZCU104_PL=zcu104_trd).
+
+--- a/arch/arm64/boot/dts/xilinx/Makefile
++++ b/arch/arm64/boot/dts/xilinx/Makefile
+@@ -14,6 +14,7 @@
+ dtb-$(CONFIG_ARCH_ZYNQMP) += zynqmp-zcu102-rev1.1.dtb
+ dtb-$(CONFIG_ARCH_ZYNQMP) += zynqmp-zcu104-revA.dtb
+ dtb-$(CONFIG_ARCH_ZYNQMP) += zynqmp-zcu104-revC.dtb
++dtb-$(CONFIG_ARCH_ZYNQMP) += zynqmp-zcu104-revC-trd.dtb
+ dtb-$(CONFIG_ARCH_ZYNQMP) += zynqmp-zcu106-revA.dtb
+ dtb-$(CONFIG_ARCH_ZYNQMP) += zynqmp-zcu111-revA.dtb
+ dtb-$(CONFIG_ARCH_ZYNQMP) += zynqmp-zcu1275-revA.dtb

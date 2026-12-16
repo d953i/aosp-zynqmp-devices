@@ -2,7 +2,7 @@
 # Copyright (C) 2026 Dmitriy Ivashin
 # SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 # ZCU104 boot firmware for AOSP 17 (product zcu104): BOOT.BIN = FSBL + PMU firmware + TF-A + U-Boot DTB + U-Boot
-# (+ the PL bitstream with ZCU104_PL=zcu104_vcu).
+# (+ the PL bitstream with ZCU104_PL=zcu104_vcu or zcu104_trd).
 #   FSBL psu_init from the XSA (scripts/zcu104_pl.conf ZCU104_PL_XSA, default device/amd/bootfw/xsa/zcu104_vcu.xsa):
 #   PS setup incl. PS DDR4-2400. The plain Vivado 2025.2 board preset (DDR4-2133 timings) hangs the FSBL in the PS
 #   DDR PHY training until its 100 s watchdog resets the board.
@@ -21,7 +21,9 @@
 #        /tools/2025.2/Vivado)
 # PL design (zcu104_pl.conf, ZCU104_PL; the environment overrides it): ZCU104_PL=zcu104_vcu takes psu_init from the
 # XSA and the bitstream from bitstreams/zcu104_vcu.bit (else the XSA's; ZCU104_PL_BIT=<file>: another one), and the
-# FSBL loads the PL; empty = only its psu_init, no bitstream (PS only). The kernel's dtb must match (a17_4, same setting).
+# FSBL loads the PL; empty = only its psu_init, no bitstream (PS only). ZCU104_PL=zcu104_trd: AMD's TRD XSA (which
+# you download from AMD, see below) gives the bitstream and the PL-facing psu_init registers, the zcu104_vcu XSA the
+# PS setup (ZCU104_PSU_XSA). The kernel's dtb must match (a17_4, same setting).
 
 set -e
 SRC=$(cd $(dirname $0); pwd)
@@ -29,9 +31,29 @@ TOP=$(cd $SRC/..; pwd)
 TARGET=${1:-zcu104}
 case $TARGET in zcu104*) ;; *) echo "$TARGET is not a ZCU104 target"; exit 1 ;; esac
 [ -n "${ZCU104_PL+set}" ] || . $SRC/zcu104_pl.conf
-case "$ZCU104_PL" in ""|zcu104_vcu) ;; *) echo "ZCU104_PL=$ZCU104_PL: empty or zcu104_vcu"; exit 1 ;; esac
-# psu_init (and with a PL design the bitstream) from the design's XSA
-XSA=$(readlink -f ${XSA:-${ZCU104_PL_XSA:-$TOP/bootfw/xsa/zcu104_vcu.xsa}})
+case "$ZCU104_PL" in ""|zcu104_vcu|zcu104_trd) ;; *) echo "ZCU104_PL=$ZCU104_PL: empty, zcu104_vcu or zcu104_trd"; exit 1 ;; esac
+# psu_init (and with a PL design the bitstream) from the design's XSA; empty ZCU104_PL_XSA / ZCU104_PSU_XSA = the
+# configuration's defaults in device/amd/bootfw/xsa
+case "$ZCU104_PL" in
+  zcu104_trd) XSA=${XSA:-${ZCU104_PL_XSA:-$TOP/bootfw/xsa/zcu104_ROI_HDMI.xsa}}
+              # the TRD's own psu_init (Vivado 2020.2, PS DDR4-2133 timings) hangs the FSBL in the DDR PHY training
+              ZCU104_PSU_XSA=${ZCU104_PSU_XSA:-$TOP/bootfw/xsa/zcu104_vcu.xsa} ;;
+  *)          XSA=${XSA:-${ZCU104_PL_XSA:-$TOP/bootfw/xsa/zcu104_vcu.xsa}} ;;
+esac
+# zcu104_trd: AMD's TRD design is not redistributable (AMD licence, HDMI cores under a hardware evaluation licence):
+# everyone downloads it from AMD
+if [ ! -f "$XSA" ] && [ "$ZCU104_PL" = zcu104_trd ]; then
+    cat <<EOF
+no TRD XSA at $XSA
+ZCU104_PL=zcu104_trd needs AMD's ZCU104 VCU HDMI ROI TRD 2020.2 design, downloaded from AMD (AMD account):
+  https://www.xilinx.com/member/forms/download/xef.html?filename=rdf0428-zcu104-vcu-hdmi-roi-2020-2.zip
+  (wiki: Zynq UltraScale+ MPSoC ZCU104 VCU HDMI ROI 2020.2). From the zip copy only
+  rdf0428-zcu104-vcu-hdmi-roi-2020-2/pl/prebuild/zcu104_ROI_HDMI.xsa to the path above (or set ZCU104_PL_XSA in
+  zcu104_pl.conf). BOOT.BIN gets the bitstream inside that XSA; do not use image/bootfiles/system.bit (DPU build).
+EOF
+    exit 1
+fi
+XSA=$(readlink -f $XSA)
 [ -f "$XSA" ] || { echo "no XSA $XSA"; exit 1; }
 ToolsPath=${ToolsPath:-/tools/2025.2/Vivado}
 AOSP=${AOSP:-$(cd $TOP/../..; pwd)}
@@ -100,6 +122,26 @@ if [ -n "$ZCU104_PL" ]; then
         echo "WARNING: $BIT is not the bitstream inside $XSA (psu_init is from that XSA: same build?)"
     fi
 fi
+# PL info for Android (2026-12-16): U-Boot adds androidboot.amd_pl=<design>,<date>,<time> to the kernel command
+# line (ro.boot.amd_pl; the PlInfo app puts it into the device name in Settings > About). Date and time of the .bit
+# header (fields c and d: when Vivado wrote the bitstream); "generic" without a bitstream. It travels in BOOT.BIN
+# with the bitstream, so it is right after kernel- or system-only flashes too.
+AMD_PL=generic
+if [ -n "$BIT" ]; then
+    AMD_PL=$PLTAG,$(python3 - "$BIT" <<'EOF'
+import struct, sys
+d = open(sys.argv[1], 'rb').read(512)
+f, i = {}, 13   # 13-byte preamble, then fields: key byte, 16-bit length, value (key 'e' = bitstream length)
+while i + 3 <= len(d) and chr(d[i]) in 'abcd':
+    n = struct.unpack('>H', d[i + 1:i + 3])[0]
+    f[chr(d[i])] = d[i + 3:i + 3 + n].rstrip(b'\0').decode('ascii', 'replace')
+    i += 3 + n
+date = f.get('c', '').replace('/', '-') or 'nodate'
+print(date + ',' + (f.get('d', '')[:5] or 'notime'))
+EOF
+)
+fi
+echo "PL info for Android: androidboot.amd_pl=$AMD_PL"
 
 echo "Building PMU firmware..."
 cd $B/embeddedsw/lib/sw_apps/zynqmp_pmufw/src
@@ -116,11 +158,12 @@ echo "Building FSBL..."
 cd $B/embeddedsw/lib/sw_apps/zynqmp_fsbl
 cp -a misc/zcu102 misc/zcu104
 cp -f $B/xsa/psu_init.c $B/xsa/psu_init.h $B/xsa/psu_init_gpl.c $B/xsa/psu_init_gpl.h misc/zcu104/
-# ZCU104_PSU_XSA (zcu104_pl.conf, optional): the PS setup (DDR, PLLs, MIO, SerDes) from that XSA instead, the
-# PL-facing registers from the PL design's XSA: PL0 clock, AFI (HPC0/HP) and HPM fabric widths, EMIO GPIO bank 5 (PL
-# resets). Each register's writes in the PS XSA's psu_init get the PL XSA's values in order (same count: GPIO_DATA_5
-# is the 3-write PL reset pulse in both), or the reset value when the PL XSA leaves a register alone (AFIFM2 = HP0
-# at 128 bit). For PL designs whose own PS DDR settings do not train on this board.
+# ZCU104_PSU_XSA (zcu104_pl.conf; zcu104_trd: the zcu104_vcu XSA): the PS setup (DDR, PLLs, MIO, SerDes) from that
+# XSA instead, the PL-facing registers from the PL design's XSA: PL0 clock, AFI (HPC0/HP) and HPM fabric widths, EMIO
+# GPIO bank 5 (PL resets). Each register's writes in the PS XSA's psu_init get the PL XSA's values in order (same
+# count: GPIO_DATA_5 is the 3-write PL reset pulse in both), or the reset value when the PL XSA leaves a register
+# alone (AFIFM2 = HP0 at 128 bit). The DDR settings of the TRD's 2020.2 psu_init hang the FSBL (watchdog reset,
+# 2026-12-12).
 if [ -n "$ZCU104_PL" ] && [ -n "$ZCU104_PSU_XSA" ]; then
     PSU_XSA=$(readlink -f $ZCU104_PSU_XSA)
     [ -f "$PSU_XSA" ] || { echo "no ZCU104_PSU_XSA $ZCU104_PSU_XSA"; exit 1; }
@@ -141,6 +184,8 @@ regs = [("CRL_APB_PL0_REF_CTRL_OFFSET", "0x013F3F07U", None),
         ("GPIO_DIRM_5_OFFSET", "0xFFFFFFFFU", None),
         ("GPIO_MASK_DATA_5_MSW_OFFSET", "0xFFFF0000U", None),
         ("GPIO_OEN_5_OFFSET", "0xFFFFFFFFU", None)]
+# reset values (in the mask) of registers a PS XSA may not write at all
+reset = {"FPD_SLCR_AFI_FS_OFFSET": "0x00000200U"}
 def pat(reg, mask):
     return re.compile(r"(PSU_Mask_Write\(\s*%s,\s*%s,\s*)(0x[0-9A-Fa-f]+U)\)" % (reg, mask))
 pl = open(sys.argv[1]).read()
@@ -151,6 +196,11 @@ for f in sys.argv[2:]:
         if not new and dflt is not None:
             new = [dflt]
         n = len(pat(reg, mask).findall(s))
+        # a register the PS XSA leaves at its reset value, which is also what the PL XSA writes: nothing to change
+        # (zcu104_vcu's psu_init has no FPD AFI_FS write; reset 0xA00, the TRD's 0x200 in mask 0x300 is the same)
+        if n == 0 and new and all(v == reset.get(reg) for v in new):
+            print("psu_init PL: %-30s = %s  (reset value, not written in %s)" % (reg.replace("_OFFSET", ""), new[0], f.split("/")[-1]))
+            continue
         if not new or n != len(new):
             sys.exit("psu_init PL: %s %s written %d times in the PL XSA, %d times in %s" % (reg, mask, len(new), n, f))
         it = iter(new)
@@ -229,6 +279,9 @@ echo "Building U-Boot..."
 cd $B/u-boot
 make ARCH=arm CROSS_COMPILE=aarch64-linux-gnu- xilinx_zynqmp_virt_defconfig
 scripts/kconfig/merge_config.sh -m .config $TOP/bootfw/uboot_android.config
+# the PL info (AMD_PL above) on the kernel command line, next to androidboot.boot_part_uuid
+sed -i "s|setenv bootargs androidboot.boot_part_uuid=\${bpu};|setenv bootargs androidboot.boot_part_uuid=\${bpu} androidboot.amd_pl=$AMD_PL;|" .config
+grep -q "androidboot.amd_pl=$AMD_PL;" .config || { echo "U-Boot: androidboot.amd_pl not in CONFIG_BOOTCOMMAND"; exit 1; }
 make ARCH=arm CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
 #for o in BOOTMETH_ANDROID CMD_ABOOTIMG ANDROID_BOOT_IMAGE ANDROID_AB USB_FUNCTION_FASTBOOT FASTBOOT_FLASH_MMC \
 #for o in BOOTMETH_ANDROID CMD_ABOOTIMG ANDROID_BOOT_IMAGE ANDROID_AB UDP_FUNCTION_FASTBOOT FASTBOOT_FLASH_MMC \

@@ -1,0 +1,844 @@
+--- a/include/uapi/linux/media-bus-format.h
++++ b/include/uapi/linux/media-bus-format.h
+@@ -34,6 +34,7 @@
+ 
+ #define MEDIA_BUS_FMT_FIXED			0x0001
+ 
++
+ /* RGB - next is	0x1028 */
+ #define MEDIA_BUS_FMT_RGB444_1X12		0x1016
+ #define MEDIA_BUS_FMT_RGB444_2X8_PADHI_BE	0x1001
+@@ -73,7 +74,21 @@
+ #define MEDIA_BUS_FMT_RGB666_1X36_CPADLO	0x1020
+ #define MEDIA_BUS_FMT_RGB888_1X36_CPADLO	0x1021
+ #define MEDIA_BUS_FMT_RGB121212_1X36		0x1019
++#define MEDIA_BUS_FMT_RGB888_0_5X48		0x1028
+ #define MEDIA_BUS_FMT_RGB161616_1X48		0x101a
++#define MEDIA_BUS_FMT_RGB101010_0_5X60		0x1029
++#define MEDIA_BUS_FMT_RGB121212_0_5X72		0x102a
++#define MEDIA_BUS_FMT_RGB888_0_25X96		0x102b
++#define MEDIA_BUS_FMT_RGB101010_0_25X120	0x102c
++#define MEDIA_BUS_FMT_RGB121212_0_25X144	0x102d
++
++#define MEDIA_BUS_FMT_RGB_BF161616_1X48		0x102e
++#define MEDIA_BUS_FMT_RGB_FP161616_1X48		0x102f
++#define MEDIA_BUS_FMT_RGB_FP323232_1X96		0x1030
++#define MEDIA_BUS_FMT_RGBA8888_1X32		0x1031
++#define MEDIA_BUS_FMT_RGBA_BF16161616_1X64	0x1032
++#define MEDIA_BUS_FMT_RGBA_FP16161616_1X64	0x1033
++#define MEDIA_BUS_FMT_RGBA_FP32323232_1X128	0x1034
+ 
+ /* YUV (including grey) - next is	0x202f */
+ #define MEDIA_BUS_FMT_Y8_1X8			0x2001
+@@ -123,6 +138,10 @@
+ #define MEDIA_BUS_FMT_YUV16_1X48		0x202a
+ #define MEDIA_BUS_FMT_UYYVYY16_0_5X48		0x202b
+ 
++#define MEDIA_BUS_FMT_Y_BF16_1X16		0x202f
++#define MEDIA_BUS_FMT_Y_FP16_1X16		0x2030
++#define MEDIA_BUS_FMT_Y_FP32_1X32		0x2031
++
+ /* Bayer - next is	0x3021 */
+ #define MEDIA_BUS_FMT_SBGGR8_1X8		0x3001
+ #define MEDIA_BUS_FMT_SGBRG8_1X8		0x3013
+@@ -168,6 +187,21 @@
+ /* HSV - next is	0x6002 */
+ #define MEDIA_BUS_FMT_AHSV8888_1X32		0x6001
+ 
++/* RGB: Xilinx Specific - next is        0x1103 */
++#define MEDIA_BUS_FMT_RBG101010_1X30		0x1100
++#define MEDIA_BUS_FMT_RBG121212_1X36		0x1101
++#define MEDIA_BUS_FMT_RBG161616_1X48		0x1102
++
++/* YUV: Xilinx Specific - next is       0x2109 */
++#define MEDIA_BUS_FMT_VYYUYY8_1X24		0x2100
++#define MEDIA_BUS_FMT_VYYUYY10_4X20		0x2101
++#define MEDIA_BUS_FMT_VUY10_1X30		0x2102
++#define MEDIA_BUS_FMT_UYYVYY12_4X24		0x2103
++#define MEDIA_BUS_FMT_VUY12_1X36		0x2104
++#define MEDIA_BUS_FMT_UYYVYY16_4X32		0x2106
++#define MEDIA_BUS_FMT_VUY16_1X48		0x2107
++#define MEDIA_BUS_FMT_UYVY16_2X32		0x2108
++
+ /*
+  * This format should be used when the same driver handles
+  * both sides of the link and the bus format is a fixed
+--- a/include/uapi/linux/videodev2.h
++++ b/include/uapi/linux/videodev2.h
+@@ -299,6 +299,7 @@
+ 	V4L2_XFER_FUNC_NONE        = 5,
+ 	V4L2_XFER_FUNC_DCI_P3      = 6,
+ 	V4L2_XFER_FUNC_SMPTE2084   = 7,
++	V4L2_XFER_FUNC_HLG         = 8,
+ #ifdef __KERNEL__
+ 	/*
+ 	 * Largest supported transfer function value, assigned by the compiler,
+@@ -594,17 +595,73 @@
+ #define V4L2_PIX_FMT_BGR48       v4l2_fourcc('B', 'G', 'R', '6') /* 48  BGR 16-bit per component */
+ #define V4L2_PIX_FMT_RGB48       v4l2_fourcc('R', 'G', 'B', '6') /* 48  RGB 16-bit per component */
+ #define V4L2_PIX_FMT_ABGR64_12   v4l2_fourcc('B', '4', '1', '2') /* 64  BGRA 12-bit per component */
++#define V4L2_PIX_FMT_XBGR30  v4l2_fourcc('X', 'R', '3', '0') /* 32  XBGR-2-10-10-10 */
++#define V4L2_PIX_FMT_XBGR40  v4l2_fourcc('R', 'X', '4', '0') /* 40  XBGR-4-12-12-12 */
++#define V4L2_PIX_FMT_RGB_BF48  v4l2_fourcc('B', 'B', '4', '8') /* 48  RGB-BF-16-16-16 */
++#define V4L2_PIX_FMT_RGB_FP48  v4l2_fourcc('B', 'F', '4', '8') /* 48  RGB-FP-16-16-16 */
++#define V4L2_PIX_FMT_RGB_FP323232  v4l2_fourcc('B', 'R', '9', '6') /* 96  RGB-32-32-32 */
++#define V4L2_PIX_FMT_RGBA_BF64  v4l2_fourcc('B', 'B', '6', '4') /* 64  RGBA-BF-16-16-16-16 */
++#define V4L2_PIX_FMT_RGBA_FP64  v4l2_fourcc('B', 'F', '6', '4') /* 64  RGBA-FP-16-16-16-16 */
++#define V4L2_PIX_FMT_RGBA_FP32323232  v4l2_fourcc('B', 'A', '3', '2') /* 128  RGBA-FP-32-32-32-32 */
++#define V4L2_PIX_FMT_RGB24P  v4l2_fourcc('B', 'R', 'M', '3') /* 24  RGB-8-8-8 planar */
++#define V4L2_PIX_FMT_RGB_BF48P  v4l2_fourcc('B', 'B', '4', 'M') /* 48  RGB-BF-16-16-16 planar */
++#define V4L2_PIX_FMT_RGB_FP48P  v4l2_fourcc('B', 'F', '4', 'M') /* 48  RGB-FP-16-16-16 planar */
++#define V4L2_PIX_FMT_RGB_FP323232P  v4l2_fourcc('B', '9', '6', 'M') /* 96  RGB-FP-32-32-32 planar */
++#define V4L2_PIX_FMT_RGBA32P  v4l2_fourcc('B', 'A', '8', 'M') /* 32  RGBA-8-8-8-8 planar */
++#define V4L2_PIX_FMT_RGBA_BF64P  v4l2_fourcc('B', 'B', '6', 'M') /* 64  RGBA-BF-16-16-16-16 planar */
++#define V4L2_PIX_FMT_RGBA_FP64P  v4l2_fourcc('B', 'F', '6', 'M') /* 64  RGBA-FP-16-16-16-16 planar */
++#define V4L2_PIX_FMT_RGBA_FP32323232P  v4l2_fourcc('B', '3', '2', 'M') /* 128  RGBA-FP-32-32-32-32 planar */
++#define V4L2_PIX_FMT_RGB24P_4_3  v4l2_fourcc('B', '3', '4', '3') /* 24  RGB-8-8-8 planar 4x3 */
++#define V4L2_PIX_FMT_RGB_BF48P_4_3  v4l2_fourcc('B', '4', '4', '3') /* 48  RGB-BF-16-16-16 planar 4x3 */
++#define V4L2_PIX_FMT_RGB_FP48P_4_3  v4l2_fourcc('B', '5', '4', '3') /* 48  RGB-FP-16-16-16 planar 4x3 */
++#define V4L2_PIX_FMT_RGB_FP323232P_4_3  v4l2_fourcc('B', '6', '4', '3') /* 96  RGB-FP-32-32-32 planar 4x3 */
++
++/*
++ * HCWNC packed formats (NPU channel-blocked memory layouts).
++ * HCWNC4 / HCWNC8 expand to Height-Channel-Width-Batch-Channel4 and
++ * Height-Channel-Width-Batch-Channel8; see
++ * Documentation/userspace-api/media/v4l/pixfmt-npu-hwfmt.rst.
++ */
++#define V4L2_PIX_FMT_HCWNC4_8_4_4		v4l2_fourcc('H', 'C', '4', '8')  /* 32  HCWNC4 u8 4x4 */
++#define V4L2_PIX_FMT_HCWNC4_BF16_4_4		v4l2_fourcc('H', 'B', '4', '6')  /* 64  HCWNC4 BF16 4x4 */
++#define V4L2_PIX_FMT_HCWNC4_FP16_4_4		v4l2_fourcc('H', 'F', '4', '6')  /* 64  HCWNC4 FP16 4x4 */
++#define V4L2_PIX_FMT_HCWNC4_FP32_4_4		v4l2_fourcc('H', '4', '3', '2')  /* 128 HCWNC4 FP32 4x4 */
++#define V4L2_PIX_FMT_HCWNC8_8_4_4		v4l2_fourcc('H', 'C', '8', '8')  /* 64  HCWNC8 u8 4x4 */
++#define V4L2_PIX_FMT_HCWNC8_BF16_4_4		v4l2_fourcc('H', 'B', '8', '6')  /* 128 HCWNC8 BF16 4x4 */
++#define V4L2_PIX_FMT_HCWNC8_FP16_4_4		v4l2_fourcc('H', 'F', '8', '6')  /* 128 HCWNC8 FP16 4x4 */
++#define V4L2_PIX_FMT_HCWNC8_FP32_4_4		v4l2_fourcc('H', '8', '3', '2')  /* 256 HCWNC8 FP32 4x4 */
++#define V4L2_PIX_FMT_HCWNC4_8_4_3		v4l2_fourcc('H', 'C', '4', '3')  /* 32  HCWNC4 u8 4x3 */
++#define V4L2_PIX_FMT_HCWNC4_BF16_4_3		v4l2_fourcc('H', 'B', '4', '3')  /* 64  HCWNC4 BF16 4x3 */
++#define V4L2_PIX_FMT_HCWNC4_FP16_4_3		v4l2_fourcc('H', 'F', '4', '3')  /* 64  HCWNC4 FP16 4x3 */
++#define V4L2_PIX_FMT_HCWNC4_FP32_4_3		v4l2_fourcc('H', '4', '3', '3')  /* 128 HCWNC4 FP32 4x3 */
++#define V4L2_PIX_FMT_HCWNC8_8_4_3		v4l2_fourcc('H', 'C', '8', '3')  /* 64  HCWNC8 u8 4x3 */
++#define V4L2_PIX_FMT_HCWNC8_BF16_4_3		v4l2_fourcc('H', 'B', '8', '3')  /* 128 HCWNC8 BF16 4x3 */
++#define V4L2_PIX_FMT_HCWNC8_FP16_4_3		v4l2_fourcc('H', 'F', '8', '3')  /* 128 HCWNC8 FP16 4x3 */
++#define V4L2_PIX_FMT_HCWNC8_FP32_4_3		v4l2_fourcc('H', '8', '3', '3')  /* 256 HCWNC8 FP32 4x3 */
++#define V4L2_PIX_FMT_HCWNC4_8_3_3		v4l2_fourcc('H', 'C', '4', '4')  /* 32  HCWNC4 u8 3x3 */
++#define V4L2_PIX_FMT_HCWNC4_BF16_3_3		v4l2_fourcc('H', 'B', '4', '4')  /* 64  HCWNC4 BF16 3x3 */
++#define V4L2_PIX_FMT_HCWNC4_FP16_3_3		v4l2_fourcc('H', 'F', '4', '4')  /* 64  HCWNC4 FP16 3x3 */
++#define V4L2_PIX_FMT_HCWNC4_FP32_3_3		v4l2_fourcc('H', '4', '3', '4')  /* 128 HCWNC4 FP32 3x3 */
++#define V4L2_PIX_FMT_HCWNC8_8_3_3		v4l2_fourcc('H', 'C', '8', '4')  /* 64  HCWNC8 u8 3x3 */
++#define V4L2_PIX_FMT_HCWNC8_BF16_3_3		v4l2_fourcc('H', 'B', '8', '4')  /* 128 HCWNC8 BF16 3x3 */
++#define V4L2_PIX_FMT_HCWNC8_FP16_3_3		v4l2_fourcc('H', 'F', '8', '4')  /* 128 HCWNC8 FP16 3x3 */
++#define V4L2_PIX_FMT_HCWNC8_FP32_3_3		v4l2_fourcc('H', '8', '3', '4')  /* 256 HCWNC8 FP32 3x3 */
+ 
+ /* Grey formats */
+ #define V4L2_PIX_FMT_GREY    v4l2_fourcc('G', 'R', 'E', 'Y') /*  8  Greyscale     */
+ #define V4L2_PIX_FMT_Y4      v4l2_fourcc('Y', '0', '4', ' ') /*  4  Greyscale     */
+ #define V4L2_PIX_FMT_Y6      v4l2_fourcc('Y', '0', '6', ' ') /*  6  Greyscale     */
+ #define V4L2_PIX_FMT_Y10     v4l2_fourcc('Y', '1', '0', ' ') /* 10  Greyscale     */
++#define V4L2_PIX_FMT_XY10    v4l2_fourcc('X', 'Y', '1', '0') /* 10  Greyscale 2-10-10-10 */
+ #define V4L2_PIX_FMT_Y12     v4l2_fourcc('Y', '1', '2', ' ') /* 12  Greyscale     */
+ #define V4L2_PIX_FMT_Y012    v4l2_fourcc('Y', '0', '1', '2') /* 12  Greyscale     */
++#define V4L2_PIX_FMT_XY12    v4l2_fourcc('X', 'Y', '1', '2') /* 12  Greyscale 12-12-12-12 packed */
+ #define V4L2_PIX_FMT_Y14     v4l2_fourcc('Y', '1', '4', ' ') /* 14  Greyscale     */
+ #define V4L2_PIX_FMT_Y16     v4l2_fourcc('Y', '1', '6', ' ') /* 16  Greyscale     */
+ #define V4L2_PIX_FMT_Y16_BE  v4l2_fourcc_be('Y', '1', '6', ' ') /* 16  Greyscale BE  */
++#define V4L2_PIX_FMT_GREY_BF16     v4l2_fourcc('Y', 'B', '1', '6') /* 16 BF16 Greyscale     */
++#define V4L2_PIX_FMT_GREY_FP16     v4l2_fourcc('Y', 'F', '1', '6') /* 16 FP16 Greyscale     */
++#define V4L2_PIX_FMT_GREY_FP32     v4l2_fourcc('Y', 'F', '3', '2') /* 32 FP32 Greyscale     */
+ 
+ /* Grey bit-packed formats */
+ #define V4L2_PIX_FMT_Y10BPACK    v4l2_fourcc('Y', '1', '0', 'B') /* 10  Greyscale bit-packed */
+@@ -627,6 +684,9 @@
+ #define V4L2_PIX_FMT_VYUY    v4l2_fourcc('V', 'Y', 'U', 'Y') /* 16  YUV 4:2:2     */
+ #define V4L2_PIX_FMT_Y41P    v4l2_fourcc('Y', '4', '1', 'P') /* 12  YUV 4:1:1     */
+ #define V4L2_PIX_FMT_YUV444  v4l2_fourcc('Y', '4', '4', '4') /* 16  xxxxyyyy uuuuvvvv */
++#define V4L2_PIX_FMT_XVUY32  v4l2_fourcc('X', 'V', '3', '2') /* 32  XVUY 8:8:8:8 */
++#define V4L2_PIX_FMT_AVUY32  v4l2_fourcc('A', 'V', '3', '2') /* 32  AVUY 8:8:8:8 */
++#define V4L2_PIX_FMT_VUY24   v4l2_fourcc('V', 'U', '2', '4') /* 24  VUY 8:8:8 */
+ #define V4L2_PIX_FMT_YUV555  v4l2_fourcc('Y', 'U', 'V', 'O') /* 16  YUV-5-5-5     */
+ #define V4L2_PIX_FMT_YUV565  v4l2_fourcc('Y', 'U', 'V', 'P') /* 16  YUV-5-6-5     */
+ #define V4L2_PIX_FMT_YUV24   v4l2_fourcc('Y', 'U', 'V', '3') /* 24  YUV-8-8-8     */
+@@ -647,6 +707,7 @@
+ #define V4L2_PIX_FMT_Y210    v4l2_fourcc('Y', '2', '1', '0') /* 32  YUYV 4:2:2 */
+ #define V4L2_PIX_FMT_Y212    v4l2_fourcc('Y', '2', '1', '2') /* 32  YUYV 4:2:2 */
+ #define V4L2_PIX_FMT_Y216    v4l2_fourcc('Y', '2', '1', '6') /* 32  YUYV 4:2:2 */
++#define V4L2_PIX_FMT_XVUY10  v4l2_fourcc('X', '4', '1', '0') /* 32  XVUY 2-10-10-10 */
+ 
+ /* two planes -- one Y, one Cr + Cb interleaved  */
+ #define V4L2_PIX_FMT_NV12    v4l2_fourcc('N', 'V', '1', '2') /* 12  Y/CbCr 4:2:0  */
+@@ -659,6 +720,15 @@
+ #define V4L2_PIX_FMT_NV42    v4l2_fourcc('N', 'V', '4', '2') /* 24  Y/CrCb 4:4:4  */
+ #define V4L2_PIX_FMT_P010    v4l2_fourcc('P', '0', '1', '0') /* 24  Y/CbCr 4:2:0 10-bit per component */
+ #define V4L2_PIX_FMT_P012    v4l2_fourcc('P', '0', '1', '2') /* 24  Y/CbCr 4:2:0 12-bit per component */
++#define V4L2_PIX_FMT_XV20    v4l2_fourcc('X', 'V', '2', '0') /* 32  XY/UV 4:2:2 10-bit */
++#define V4L2_PIX_FMT_XV15    v4l2_fourcc('X', 'V', '1', '5') /* 32  XY/UV 4:2:0 10-bit */
++#define V4L2_PIX_FMT_X012    v4l2_fourcc('X', '0', '1', '2') /* 40  XY/UV 4:2:0 12-bit 4-12-12-12 */
++#define V4L2_PIX_FMT_X212    v4l2_fourcc('X', '2', '1', '2') /* 40  XY/UV 4:2:2 12-bit 4-12-12-12 */
++#define V4L2_PIX_FMT_X412    v4l2_fourcc('X', '4', '1', '2') /* 40  XY/UV 4:4:4 12-bit 4-12-12-12 */
++#define V4L2_PIX_FMT_X016    v4l2_fourcc('X', '0', '1', '6') /* 32  XY/UV 4:2:0 16-bit */
++#define V4L2_PIX_FMT_X216    v4l2_fourcc('X', '2', '1', '6') /* 32  XY/UV 4:2:2 16-bit */
++#define V4L2_PIX_FMT_X416    v4l2_fourcc('X', '4', '1', '6') /* 32  XY/UV 4:4:4 16-bit */
++#define V4L2_PIX_FMT_HM12    v4l2_fourcc('H', 'M', '1', '2') /*  8  YUV 4:2:0 16x16 macroblocks */
+ 
+ /* two non contiguous planes - one Y, one Cr + Cb interleaved  */
+ #define V4L2_PIX_FMT_NV12M   v4l2_fourcc('N', 'M', '1', '2') /* 12  Y/CbCr 4:2:0  */
+@@ -666,6 +736,16 @@
+ #define V4L2_PIX_FMT_NV16M   v4l2_fourcc('N', 'M', '1', '6') /* 16  Y/CbCr 4:2:2  */
+ #define V4L2_PIX_FMT_NV61M   v4l2_fourcc('N', 'M', '6', '1') /* 16  Y/CrCb 4:2:2  */
+ #define V4L2_PIX_FMT_P012M   v4l2_fourcc('P', 'M', '1', '2') /* 24  Y/CbCr 4:2:0 12-bit per component */
++#define V4L2_PIX_FMT_NV12MT  v4l2_fourcc('T', 'M', '1', '2') /* 12  Y/CbCr 4:2:0 64x32 macroblocks */
++#define V4L2_PIX_FMT_XV20M   v4l2_fourcc('X', 'M', '2', '0') /* 32  XY/UV 4:2:2 10-bit */
++#define V4L2_PIX_FMT_XV15M   v4l2_fourcc('X', 'M', '1', '5') /* 32  XY/UV 4:2:0 10-bit */
++#define V4L2_PIX_FMT_X012M   v4l2_fourcc('M', '0', '1', '2') /* 40  XY/UV 4:2:0 12-bit 4-12-12-12 */
++#define V4L2_PIX_FMT_X212M   v4l2_fourcc('M', '2', '1', '2') /* 40  XY/UV 4:2:2 12-bit 4-12-12-12 */
++#define V4L2_PIX_FMT_X412M   v4l2_fourcc('M', '4', '1', '2') /* 40  XY/UV 4:4:4 12-bit 4-12-12-12 */
++#define V4L2_PIX_FMT_X016M   v4l2_fourcc('M', '0', '1', '6') /* 32  XY/UV 4:2:0 16-bit */
++#define V4L2_PIX_FMT_X216M   v4l2_fourcc('M', '2', '1', '6') /* 32  XY/UV 4:2:2 16-bit */
++#define V4L2_PIX_FMT_X416M   v4l2_fourcc('M', '4', '1', '6') /* 32  XY/UV 4:4:4 16-bit */
++#define V4L2_PIX_FMT_NV12MT_16X16 v4l2_fourcc('V', 'M', '1', '2') /* 12  Y/CbCr 4:2:0 16x16 macroblocks */
+ 
+ /* three planes - Y Cb, Cr */
+ #define V4L2_PIX_FMT_YUV410  v4l2_fourcc('Y', 'U', 'V', '9') /*  9  YUV 4:1:0     */
+@@ -674,6 +754,9 @@
+ #define V4L2_PIX_FMT_YUV420  v4l2_fourcc('Y', 'U', '1', '2') /* 12  YUV 4:2:0     */
+ #define V4L2_PIX_FMT_YVU420  v4l2_fourcc('Y', 'V', '1', '2') /* 12  YVU 4:2:0     */
+ #define V4L2_PIX_FMT_YUV422P v4l2_fourcc('4', '2', '2', 'P') /* 16  YVU422 planar */
++#define V4L2_PIX_FMT_YUV444P v4l2_fourcc('4', '4', '4', 'P') /* 24  YUV444 planar */
++#define V4L2_PIX_FMT_X403    v4l2_fourcc('X', '4', '0', '3') /* 32  XYUV 4:4:4 10-bit */
++#define V4L2_PIX_FMT_X423    v4l2_fourcc('X', '4', '2', '3') /* 24  YUV 4:4:4 12-bit */
+ 
+ /* three non contiguous planes - Y, Cb, Cr */
+ #define V4L2_PIX_FMT_YUV420M v4l2_fourcc('Y', 'M', '1', '2') /* 12  YUV420 planar */
+@@ -692,6 +775,32 @@
+ #define V4L2_PIX_FMT_NV12_8L128       v4l2_fourcc('A', 'T', '1', '2') /* Y/CbCr 4:2:0 8x128 tiles */
+ #define V4L2_PIX_FMT_NV12_10BE_8L128  v4l2_fourcc_be('A', 'X', '1', '2') /* Y/CbCr 4:2:0 10-bit 8x128 tiles */
+ 
++/* Tiled YUV formats, 32x4 and 64x4 packed */
++#define V4L2_PIX_FMT_T5M8  v4l2_fourcc('T', '5', 'M', '8') /* 8-bit Grayscale 32x4 tiles */
++#define V4L2_PIX_FMT_T5MA  v4l2_fourcc('T', '5', 'M', 'A') /* 10-bit Grayscale 32x4 tiles */
++#define V4L2_PIX_FMT_T5MC  v4l2_fourcc('T', '5', 'M', 'C') /* 12-bit Grayscale 32x4 tiles */
++#define V4L2_PIX_FMT_T6M8  v4l2_fourcc('T', '6', 'M', '8') /* 8-bit Grayscale 64x4 tiles */
++#define V4L2_PIX_FMT_T6MA  v4l2_fourcc('T', '6', 'M', 'A') /* 10-bit Grayscale 64x4 tiles */
++#define V4L2_PIX_FMT_T6MC  v4l2_fourcc('T', '6', 'M', 'C') /* 12-bit Grayscale 64x4 tiles */
++#define V4L2_PIX_FMT_T508  v4l2_fourcc('T', '5', '0', '8') /* Y/CbCr 4:2:0 8-bit 32x4 tiles */
++#define V4L2_PIX_FMT_T50A  v4l2_fourcc('T', '5', '0', 'A') /* Y/CbCr 4:2:0 10-bit 32x4 tiles */
++#define V4L2_PIX_FMT_T50C  v4l2_fourcc('T', '5', '0', 'C') /* Y/CbCr 4:2:0 12-bit 32x4 tiles */
++#define V4L2_PIX_FMT_T608  v4l2_fourcc('T', '6', '0', '8') /* Y/CbCr 4:2:0 8-bit 64x4 tiles */
++#define V4L2_PIX_FMT_T60A  v4l2_fourcc('T', '6', '0', 'A') /* Y/CbCr 4:2:0 10-bit 64x4 tiles */
++#define V4L2_PIX_FMT_T60C  v4l2_fourcc('T', '6', '0', 'C') /* Y/CbCr 4:2:0 12-bit 64x4 tiles */
++#define V4L2_PIX_FMT_T528  v4l2_fourcc('T', '5', '2', '8') /* Y/CbCr 4:2:2 8-bit 32x4 tiles */
++#define V4L2_PIX_FMT_T52A  v4l2_fourcc('T', '5', '2', 'A') /* Y/CbCr 4:2:2 10-bit 32x4 tiles */
++#define V4L2_PIX_FMT_T52C  v4l2_fourcc('T', '5', '2', 'C') /* Y/CbCr 4:2:2 12-bit 32x4 tiles */
++#define V4L2_PIX_FMT_T628  v4l2_fourcc('T', '6', '2', '8') /* Y/CbCr 4:2:2 8-bit 64x4 tiles */
++#define V4L2_PIX_FMT_T62A  v4l2_fourcc('T', '6', '2', 'A') /* Y/CbCr 4:2:2 10-bit 64x4 tiles */
++#define V4L2_PIX_FMT_T62C  v4l2_fourcc('T', '6', '2', 'C') /* Y/CbCr 4:2:2 12-bit 64x4 tiles */
++#define V4L2_PIX_FMT_T548  v4l2_fourcc('T', '5', '4', '8') /* Y/CbCr 4:4:4 8-bit 32x4 tiles */
++#define V4L2_PIX_FMT_T54A  v4l2_fourcc('T', '5', '4', 'A') /* Y/CbCr 4:4:4 10-bit 32x4 tiles */
++#define V4L2_PIX_FMT_T54C  v4l2_fourcc('T', '5', '4', 'C') /* Y/CbCr 4:4:4 12-bit 32x4 tiles */
++#define V4L2_PIX_FMT_T648  v4l2_fourcc('T', '6', '4', '8') /* Y/CbCr 4:4:4 8-bit 64x4 tiles */
++#define V4L2_PIX_FMT_T64A  v4l2_fourcc('T', '6', '4', 'A') /* Y/CbCr 4:4:4 10-bit 64x4 tiles */
++#define V4L2_PIX_FMT_T64C  v4l2_fourcc('T', '6', '4', 'C') /* Y/CbCr 4:4:4 12-bit 64x4 tiles */
++
+ /* Tiled YUV formats, non contiguous planes */
+ #define V4L2_PIX_FMT_NV12MT  v4l2_fourcc('T', 'M', '1', '2') /* 12  Y/CbCr 4:2:0 64x32 tiles */
+ #define V4L2_PIX_FMT_NV12MT_16X16 v4l2_fourcc('V', 'M', '1', '2') /* 12  Y/CbCr 4:2:0 16x16 tiles */
+@@ -1986,6 +2095,8 @@
+ 	V4L2_CTRL_TYPE_AV1_TILE_GROUP_ENTRY = 0x281,
+ 	V4L2_CTRL_TYPE_AV1_FRAME	    = 0x282,
+ 	V4L2_CTRL_TYPE_AV1_FILM_GRAIN	    = 0x283,
++
++	V4L2_CTRL_TYPE_HDR	     = 0x0400,
+ };
+ 
+ /*  Used in the VIDIOC_QUERYCTRL ioctl for querying controls */
+--- a/include/uapi/drm/drm_fourcc.h
++++ b/include/uapi/drm/drm_fourcc.h
+@@ -259,10 +259,12 @@
+ #define DRM_FORMAT_VYUY		fourcc_code('V', 'Y', 'U', 'Y') /* [31:0] Y1:Cb0:Y0:Cr0 8:8:8:8 little endian */
+ 
+ #define DRM_FORMAT_AYUV		fourcc_code('A', 'Y', 'U', 'V') /* [31:0] A:Y:Cb:Cr 8:8:8:8 little endian */
++#define DRM_FORMAT_AVUY		fourcc_code('A', 'V', 'U', 'Y') /* [31:0] A:Cr:Cb:Y 8:8:8:8 little endian */
+ #define DRM_FORMAT_AVUY8888	fourcc_code('A', 'V', 'U', 'Y') /* [31:0] A:Cr:Cb:Y 8:8:8:8 little endian */
+ #define DRM_FORMAT_XYUV8888	fourcc_code('X', 'Y', 'U', 'V') /* [31:0] X:Y:Cb:Cr 8:8:8:8 little endian */
+ #define DRM_FORMAT_XVUY8888	fourcc_code('X', 'V', 'U', 'Y') /* [31:0] X:Cr:Cb:Y 8:8:8:8 little endian */
+ #define DRM_FORMAT_VUY888	fourcc_code('V', 'U', '2', '4') /* [23:0] Cr:Cb:Y 8:8:8 little endian */
++#define DRM_FORMAT_XVUY2101010	fourcc_code('X', 'V', '3', '0') /* [31:0] x:Cr:Cb:Y 2:10:10:10 little endian */
+ #define DRM_FORMAT_VUY101010	fourcc_code('V', 'U', '3', '0') /* Y followed by U then V, 10:10:10. Non-linear modifier only */
+ 
+ /*
+@@ -308,6 +310,10 @@
+ #define DRM_FORMAT_YUV420_8BIT	fourcc_code('Y', 'U', '0', '8')
+ #define DRM_FORMAT_YUV420_10BIT	fourcc_code('Y', 'U', '1', '0')
+ 
++/* Grey scale */
++#define DRM_FORMAT_Y8		fourcc_code('G', 'R', 'E', 'Y') /* 8  Greyscale	*/
++#define DRM_FORMAT_Y10		fourcc_code('Y', '1', '0', ' ') /* 10 Greyscale */
++
+ /*
+  * 2 plane RGB + A
+  * index 0 = RGB plane, same format as the corresponding non _A8 format has
+@@ -323,6 +329,14 @@
+ #define DRM_FORMAT_BGR565_A8	fourcc_code('B', '5', 'A', '8')
+ 
+ /*
++ * 2 plane 10 bit per component YCrCb
++ * index 0 = Y plane, [31:0] x:Y2:Y1:Y0 2:10:10:10 little endian
++ * index 1 = Cb:Cr plane, [63:0] x:Cr2:Cb2:Cr1:x:Cb1:Cr0:Cb0 2:10:10:10:2:10:10:10 little endian
++ */
++#define DRM_FORMAT_XV15		fourcc_code('X', 'V', '1', '5') /* 2x2 subsampled Cr:Cb plane 2:10:10:10 */
++#define DRM_FORMAT_XV20		fourcc_code('X', 'V', '2', '0') /* 2x1 subsampled Cr:Cb plane 2:10:10:10 */
++
++/*
+  * 2 plane YCbCr
+  * index 0 = Y plane, [7:0] Y
+  * index 1 = Cr:Cb plane, [15:0] Cr:Cb little endian
+@@ -395,6 +409,76 @@
+  */
+ #define DRM_FORMAT_Q401		fourcc_code('Q', '4', '0', '1')
+ 
++/* 3 plane non-subsampled (444) YCbCr
++ * 10 bpc, 30 bits per sample image data in a single contiguous buffer.
++ * index 0: Y plane, [31:0] x:Y2:Y1:Y0 [2:10:10:10] little endian
++ * index 1: Cb plane, [31:0] x:Cb2:Cb1:Cb0 [2:10:10:10] little endian
++ * index 2: Cr plane, [31:0] x:Cr2:Cr1:Cr0 [2:10:10:10] little endian
++ */
++#define DRM_FORMAT_X403		fourcc_code('X', '4', '0', '3') /* non-subsampled Cb:Cr plane, 10 bit per channel */
++
++/*
++ * 3 plane YCbCr LSB aligned
++ * In order to use these formats in a similar fashion to MSB aligned ones
++ * implementation can multiply the values by 2^6=64. For that reason the padding
++ * must only contain zeros.
++ * index 0 = Y plane, [15:0] z:Y [6:10] little endian
++ * index 1 = Cr plane, [15:0] z:Cr [6:10] little endian
++ * index 2 = Cb plane, [15:0] z:Cb [6:10] little endian
++ */
++
++/*
++ * 3 plane YCbCr LSB aligned
++ * In order to use these formats in a similar fashion to MSB aligned ones
++ * implementation can multiply the values by 2^4=16. For that reason the padding
++ * must only contain zeros.
++ * index 0 = Y plane, [15:0] z:Y [4:12] little endian
++ * index 1 = Cr plane, [15:0] z:Cr [4:12] little endian
++ * index 2 = Cb plane, [15:0] z:Cb [4:12] little endian
++ */
++
++/*
++ * 3 plane YCbCr
++ * index 0 = Y plane, [15:0] Y little endian
++ * index 1 = Cr plane, [15:0] Cr little endian
++ * index 2 = Cb plane, [15:0] Cb little endian
++ */
++
++/*
++ * 3 plane non-subsampled (444) YCbCr
++ * 12 bits per component, 24 bits contains 2 pixels
++ * index 0: Y plane, [23:12] Y1 [11:0] Y0
++ * index 1: Cb plane, [23:12] Cb1 [11:0] Cb0
++ * index 2: Cr plane, [23:12] Cr1 [11:0] Cr0
++ */
++#define DRM_FORMAT_X423 fourcc_code('X', '4', '2', '3')
++
++/* tile formats */
++#define DRM_FORMAT_T5M8  fourcc_code('T', '5', 'M', '8') /* Y/CbCr 4:0:0 8-bit 32x4 tiles */
++#define DRM_FORMAT_T5MA  fourcc_code('T', '5', 'M', 'A') /* Y/CbCr 4:0:0 10-bit 32x4 tiles */
++#define DRM_FORMAT_T5MC  fourcc_code('T', '5', 'M', 'C') /* Y/CbCr 4:0:0 12-bit 32x4 tiles */
++#define DRM_FORMAT_T6M8  fourcc_code('T', '6', 'M', '8') /* Y/CbCr 4:0:0 8-bit 64x4 tiles */
++#define DRM_FORMAT_T6MA  fourcc_code('T', '6', 'M', 'A') /* Y/CbCr 4:0:0 10-bit 64x4 tiles */
++#define DRM_FORMAT_T6MC  fourcc_code('T', '6', 'M', 'C') /* Y/CbCr 4:0:0 12-bit 64x4 tiles */
++#define DRM_FORMAT_T508  fourcc_code('T', '5', '0', '8') /* Y/CbCr 4:2:0 8-bit 32x4 tiles */
++#define DRM_FORMAT_T50A  fourcc_code('T', '5', '0', 'A') /* Y/CbCr 4:2:0 10-bit 32x4 tiles */
++#define DRM_FORMAT_T50C  fourcc_code('T', '5', '0', 'C') /* Y/CbCr 4:2:0 12-bit 32x4 tiles */
++#define DRM_FORMAT_T608  fourcc_code('T', '6', '0', '8') /* Y/CbCr 4:2:0 8-bit 64x4 tiles */
++#define DRM_FORMAT_T60A  fourcc_code('T', '6', '0', 'A') /* Y/CbCr 4:2:0 10-bit 64x4 tiles */
++#define DRM_FORMAT_T60C  fourcc_code('T', '6', '0', 'C') /* Y/CbCr 4:2:0 12-bit 64x4 tiles */
++#define DRM_FORMAT_T528  fourcc_code('T', '5', '2', '8') /* Y/CbCr 4:2:2 8-bit 32x4 tiles */
++#define DRM_FORMAT_T52A  fourcc_code('T', '5', '2', 'A') /* Y/CbCr 4:2:2 10-bit 32x4 tiles */
++#define DRM_FORMAT_T52C  fourcc_code('T', '5', '2', 'C') /* Y/CbCr 4:2:2 12-bit 32x4 tiles */
++#define DRM_FORMAT_T628  fourcc_code('T', '6', '2', '8') /* Y/CbCr 4:2:2 8-bit 64x4 tiles */
++#define DRM_FORMAT_T62A  fourcc_code('T', '6', '2', 'A') /* Y/CbCr 4:2:2 10-bit 64x4 tiles */
++#define DRM_FORMAT_T62C  fourcc_code('T', '6', '2', 'C') /* Y/CbCr 4:2:2 12-bit 64x4 tiles */
++#define DRM_FORMAT_T548  fourcc_code('T', '5', '4', '8') /* Y/CbCr 4:4:4 8-bit 32x4 tiles */
++#define DRM_FORMAT_T54A  fourcc_code('T', '5', '4', 'A') /* Y/CbCr 4:4:4 10-bit 32x4 tiles */
++#define DRM_FORMAT_T54C  fourcc_code('T', '5', '4', 'C') /* Y/CbCr 4:4:4 12-bit 32x4 tiles */
++#define DRM_FORMAT_T648  fourcc_code('T', '6', '4', '8') /* Y/CbCr 4:4:4 8-bit 64x4 tiles */
++#define DRM_FORMAT_T64A  fourcc_code('T', '6', '4', 'A') /* Y/CbCr 4:4:4 10-bit 64x4 tiles */
++#define DRM_FORMAT_T64C  fourcc_code('T', '6', '4', 'C') /* Y/CbCr 4:4:4 12-bit 64x4 tiles */
++
+ /*
+  * 3 plane YCbCr LSB aligned
+  * In order to use these formats in a similar fashion to MSB aligned ones
+@@ -451,6 +535,10 @@
+ #define DRM_FORMAT_YUV444	fourcc_code('Y', 'U', '2', '4') /* non-subsampled Cb (1) and Cr (2) planes */
+ #define DRM_FORMAT_YVU444	fourcc_code('Y', 'V', '2', '4') /* non-subsampled Cr (1) and Cb (2) planes */
+ 
++/* Greyscale formats */
++
++#define DRM_FORMAT_Y8		fourcc_code('G', 'R', 'E', 'Y')  /* 8-bit Y-only */
++#define DRM_FORMAT_Y10_LE32	fourcc_code('Y', '1', '0', 'P')  /* [31:0] x:Y2:Y1:Y0 2:10:10:10 little endian */
+ 
+ /*
+  * Format Modifiers:
+--- a/include/drm/drm_fourcc.h
++++ b/include/drm/drm_fourcc.h
+@@ -83,7 +83,7 @@
+ 		 * triplet @char_per_block, @block_w, @block_h for better
+ 		 * describing the pixel format.
+ 		 */
+-		u8 cpp[DRM_FORMAT_MAX_PLANES];
++		u32 cpp[DRM_FORMAT_MAX_PLANES];
+ 
+ 		/**
+ 		 * @char_per_block:
+@@ -109,7 +109,7 @@
+ 		 * information from their drm_mode_config.get_format_info hook
+ 		 * if they want the core to be validating the pitch.
+ 		 */
+-		u8 char_per_block[DRM_FORMAT_MAX_PLANES];
++		u32 char_per_block[DRM_FORMAT_MAX_PLANES];
+ 	};
+ 
+ 	/**
+@@ -128,6 +128,25 @@
+ 	 */
+ 	u8 block_h[DRM_FORMAT_MAX_PLANES];
+ 
++	/**
++	 * @pixels_per_macropixel:
++	 * Number of pixels per macro-pixel (per plane). A macro-pixel is
++	 * composed of multiple pixels, and there can be extra bits between
++	 * pixels. This must be used along with @bytes_per_macropixel, only
++	 * when single pixel size is not byte-aligned. In this case, @cpp
++	 * is not valid and should be 0.
++	 */
++	u8 pixels_per_macropixel[3];
++
++	/**
++	 * @bytes_per_macropixel:
++	 * Number of bytes per macro-pixel (per plane). A macro-pixel is
++	 * composed of multiple pixels. The size of single macro-pixel should
++	 * be byte-aligned. This should be used with @pixels_per_macropixel,
++	 * and @cpp should be 0.
++	 */
++	u8 bytes_per_macropixel[3];
++
+ 	/** @hsub: Horizontal chroma subsampling factor */
+ 	u8 hsub;
+ 	/** @vsub: Vertical chroma subsampling factor */
+@@ -320,5 +339,7 @@
+ unsigned int drm_format_info_bpp(const struct drm_format_info *info, int plane);
+ uint64_t drm_format_info_min_pitch(const struct drm_format_info *info,
+ 				   int plane, unsigned int buffer_width);
++uint64_t drm_format_plane_width_bytes(const struct drm_format_info *info,
++				 int plane, unsigned int width);
+ 
+ #endif /* __DRM_FOURCC_H__ */
+--- a/drivers/media/v4l2-core/v4l2-common.c
++++ b/drivers/media/v4l2-core/v4l2-common.c
+@@ -271,6 +271,50 @@
+ 		{ .format = V4L2_PIX_FMT_RGBA1010102, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 1, .bpp = { 4, 0, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
+ 		{ .format = V4L2_PIX_FMT_RGBX1010102, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 1, .bpp = { 4, 0, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
+ 		{ .format = V4L2_PIX_FMT_ARGB2101010, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 1, .bpp = { 4, 0, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_RGB_BF48, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 1, .bpp = { 6, 0, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_RGB_FP48, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 1, .bpp = { 6, 0, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_RGB_FP323232, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 1, .bpp = { 12, 0, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_RGBA_BF64, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 1, .bpp = { 8, 0, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_RGBA_FP64, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 1, .bpp = { 8, 0, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_RGBA_FP32323232, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 1, .bpp = { 16, 0, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_RGB24P, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 3, .bpp = { 1, 1, 1, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_RGB_BF48P, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 3, .bpp = { 2, 2, 2, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_RGB_FP48P, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 3, .bpp = { 2, 2, 2, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_RGB_FP323232P, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 3, .bpp = { 4, 4, 4, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_RGBA32P, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 4, .bpp = { 1, 1, 1, 1 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_RGBA_BF64P, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 4, .bpp = { 2, 2, 2, 2 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_RGBA_FP64P, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 4, .bpp = { 2, 2, 2, 2 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_RGBA_FP32323232P, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 4, .bpp = { 4, 4, 4, 4 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_RGB24P_4_3, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 3, .bpp = { 1, 1, 1, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_RGB_BF48P_4_3, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 3, .bpp = { 2, 2, 2, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_RGB_FP48P_4_3, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 3, .bpp = { 2, 2, 2, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_RGB_FP323232P_4_3, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 3, .bpp = { 4, 4, 4, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++
++		/* HCWNC packed formats */
++		{ .format = V4L2_PIX_FMT_HCWNC4_8_4_4, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 1, .bpp = { 4, 0, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_HCWNC4_BF16_4_4, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 1, .bpp = { 8, 0, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_HCWNC4_FP16_4_4, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 1, .bpp = { 8, 0, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_HCWNC4_FP32_4_4, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 1, .bpp = { 16, 0, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_HCWNC8_8_4_4, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 1, .bpp = { 8, 0, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_HCWNC8_BF16_4_4, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 1, .bpp = { 16, 0, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_HCWNC8_FP16_4_4, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 1, .bpp = { 16, 0, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_HCWNC8_FP32_4_4, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 1, .bpp = { 32, 0, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_HCWNC4_8_4_3, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 1, .bpp = { 4, 0, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_HCWNC4_BF16_4_3, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 1, .bpp = { 8, 0, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_HCWNC4_FP16_4_3, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 1, .bpp = { 8, 0, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_HCWNC4_FP32_4_3, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 1, .bpp = { 16, 0, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_HCWNC8_8_4_3, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 1, .bpp = { 8, 0, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_HCWNC8_BF16_4_3, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 1, .bpp = { 16, 0, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_HCWNC8_FP16_4_3, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 1, .bpp = { 16, 0, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_HCWNC8_FP32_4_3, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 1, .bpp = { 32, 0, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_HCWNC4_8_3_3, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 1, .bpp = { 4, 0, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_HCWNC4_BF16_3_3, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 1, .bpp = { 8, 0, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_HCWNC4_FP16_3_3, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 1, .bpp = { 8, 0, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_HCWNC4_FP32_3_3, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 1, .bpp = { 16, 0, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_HCWNC8_8_3_3, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 1, .bpp = { 8, 0, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_HCWNC8_BF16_3_3, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 1, .bpp = { 16, 0, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_HCWNC8_FP16_3_3, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 1, .bpp = { 16, 0, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_HCWNC8_FP32_3_3, .pixel_enc = V4L2_PIXEL_ENC_RGB, .mem_planes = 1, .comp_planes = 1, .bpp = { 32, 0, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
+ 
+ 		/* YUV packed formats */
+ 		{ .format = V4L2_PIX_FMT_YUYV,    .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 1, .comp_planes = 1, .bpp = { 2, 0, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 2, .vdiv = 1 },
+@@ -281,6 +325,7 @@
+ 		{ .format = V4L2_PIX_FMT_Y212,    .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 1, .comp_planes = 1, .bpp = { 4, 0, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 2, .vdiv = 1 },
+ 		{ .format = V4L2_PIX_FMT_Y216,    .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 1, .comp_planes = 1, .bpp = { 4, 0, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 2, .vdiv = 1 },
+ 		{ .format = V4L2_PIX_FMT_YUV48_12, .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 1, .comp_planes = 1, .bpp = { 6, 0, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_YUV24,   .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 1, .comp_planes = 1, .bpp = { 3, 0, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
+ 		{ .format = V4L2_PIX_FMT_MT2110T, .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 2, .comp_planes = 2, .bpp = { 5, 10, 0, 0 }, .bpp_div = { 4, 4, 1, 1 }, .hdiv = 2, .vdiv = 2,
+ 		  .block_w = { 16, 8, 0, 0 }, .block_h = { 32, 16, 0, 0 }},
+ 		{ .format = V4L2_PIX_FMT_MT2110R, .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 2, .comp_planes = 2, .bpp = { 5, 10, 0, 0 }, .bpp_div = { 4, 4, 1, 1 }, .hdiv = 2, .vdiv = 2,
+@@ -304,13 +349,66 @@
+ 		{ .format = V4L2_PIX_FMT_YUV420,  .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 1, .comp_planes = 3, .bpp = { 1, 1, 1, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 2, .vdiv = 2 },
+ 		{ .format = V4L2_PIX_FMT_YVU420,  .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 1, .comp_planes = 3, .bpp = { 1, 1, 1, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 2, .vdiv = 2 },
+ 		{ .format = V4L2_PIX_FMT_YUV422P, .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 1, .comp_planes = 3, .bpp = { 1, 1, 1, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 2, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_YUV444P, .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 1, .comp_planes = 3, .bpp = { 1, 1, 1, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
+ 		{ .format = V4L2_PIX_FMT_GREY,    .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 1, .comp_planes = 1, .bpp = { 1, 0, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_GREY_BF16, .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 1, .comp_planes = 1, .bpp = { 2, 0, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_GREY_FP16, .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 1, .comp_planes = 1, .bpp = { 2, 0, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
++		{ .format = V4L2_PIX_FMT_GREY_FP32, .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 1, .comp_planes = 1, .bpp = { 4, 0, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
+ 
+ 		/* Tiled YUV formats */
+ 		{ .format = V4L2_PIX_FMT_NV12_4L4, .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 1, .comp_planes = 2, .bpp = { 1, 2, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 2, .vdiv = 2 },
+ 		{ .format = V4L2_PIX_FMT_NV15_4L4, .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 1, .comp_planes = 2, .bpp = { 5, 10, 0, 0 }, .bpp_div = { 4, 4, 1, 1 }, .hdiv = 2, .vdiv = 2,
+ 		  .block_w = { 4, 2, 0, 0 }, .block_h = { 1, 1, 0, 0 }},
+ 		{ .format = V4L2_PIX_FMT_P010_4L4, .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 1, .comp_planes = 2, .bpp = { 2, 4, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 2, .vdiv = 2 },
++		/* Tiled YUV formats, 32x4 and 64x4 packed */
++		{ .format = V4L2_PIX_FMT_T5M8, .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 1, .comp_planes = 1, .bpp = { 1, 0, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1,
++		  .block_w = { 32, 0, 0, 0 }, .block_h = { 4, 0, 0, 0 }},
++		{ .format = V4L2_PIX_FMT_T5MA, .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 1, .comp_planes = 1, .bpp = { 5, 0, 0, 0 }, .bpp_div = { 4, 1, 1, 1 }, .hdiv = 1, .vdiv = 1,
++		  .block_w = { 32, 0, 0, 0 }, .block_h = { 4, 0, 0, 0 }},
++		{ .format = V4L2_PIX_FMT_T5MC, .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 1, .comp_planes = 1, .bpp = { 3, 0, 0, 0 }, .bpp_div = { 2, 1, 1, 1 }, .hdiv = 1, .vdiv = 1,
++		  .block_w = { 32, 0, 0, 0 }, .block_h = { 4, 0, 0, 0 }},
++		{ .format = V4L2_PIX_FMT_T6M8, .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 1, .comp_planes = 1, .bpp = { 1, 0, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1,
++		  .block_w = { 64, 0, 0, 0 }, .block_h = { 4, 0, 0, 0 }},
++		{ .format = V4L2_PIX_FMT_T6MA, .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 1, .comp_planes = 1, .bpp = { 5, 0, 0, 0 }, .bpp_div = { 5, 1, 1, 1 }, .hdiv = 1, .vdiv = 1,
++		  .block_w = { 64, 0, 0, 0 }, .block_h = { 4, 0, 0, 0 }},
++		{ .format = V4L2_PIX_FMT_T6MC, .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 1, .comp_planes = 1, .bpp = { 3, 0, 0, 0 }, .bpp_div = { 2, 1, 1, 1 }, .hdiv = 1, .vdiv = 1,
++		  .block_w = { 64, 0, 0, 0 }, .block_h = { 4, 0, 0, 0 }},
++		{ .format = V4L2_PIX_FMT_T508, .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 1, .comp_planes = 2, .bpp = { 1, 1, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 2, .vdiv = 2,
++		  .block_w = { 32, 32, 0, 0 }, .block_h = { 4, 4, 0, 0 }},
++		{ .format = V4L2_PIX_FMT_T50A, .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 1, .comp_planes = 2, .bpp = { 5, 5, 0, 0 }, .bpp_div = { 4, 4, 1, 1 }, .hdiv = 2, .vdiv = 2,
++		  .block_w = { 32, 32, 0, 0 }, .block_h = { 4, 4, 0, 0 }},
++		{ .format = V4L2_PIX_FMT_T50C, .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 1, .comp_planes = 2, .bpp = { 3, 3, 0, 0 }, .bpp_div = { 2, 2, 1, 1 }, .hdiv = 2, .vdiv = 2,
++		  .block_w = { 32, 32, 0, 0 }, .block_h = { 4, 4, 0, 0 }},
++		{ .format = V4L2_PIX_FMT_T608, .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 1, .comp_planes = 2, .bpp = { 1, 1, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 2, .vdiv = 2,
++		  .block_w = { 64, 64, 0, 0 }, .block_h = { 4, 4, 0, 0 }},
++		{ .format = V4L2_PIX_FMT_T60A, .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 1, .comp_planes = 2, .bpp = { 5, 5, 0, 0 }, .bpp_div = { 5, 5, 1, 1 }, .hdiv = 2, .vdiv = 2,
++		  .block_w = { 64, 64, 0, 0 }, .block_h = { 4, 4, 0, 0 }},
++		{ .format = V4L2_PIX_FMT_T60C, .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 1, .comp_planes = 2, .bpp = { 3, 3, 0, 0 }, .bpp_div = { 2, 2, 1, 1 }, .hdiv = 2, .vdiv = 2,
++		  .block_w = { 64, 64, 0, 0 }, .block_h = { 4, 4, 0, 0 }},
++		{ .format = V4L2_PIX_FMT_T528, .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 1, .comp_planes = 2, .bpp = { 1, 1, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 2, .vdiv = 1,
++		  .block_w = { 32, 32, 0, 0 }, .block_h = { 4, 4, 0, 0 }},
++		{ .format = V4L2_PIX_FMT_T52A, .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 1, .comp_planes = 2, .bpp = { 5, 5, 0, 0 }, .bpp_div = { 4, 4, 1, 1 }, .hdiv = 2, .vdiv = 1,
++		  .block_w = { 32, 32, 0, 0 }, .block_h = { 4, 4, 0, 0 }},
++		{ .format = V4L2_PIX_FMT_T52C, .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 1, .comp_planes = 2, .bpp = { 3, 3, 0, 0 }, .bpp_div = { 2, 2, 1, 1 }, .hdiv = 2, .vdiv = 1,
++		  .block_w = { 32, 32, 0, 0 }, .block_h = { 4, 4, 0, 0 }},
++		{ .format = V4L2_PIX_FMT_T628, .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 1, .comp_planes = 2, .bpp = { 1, 1, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 2, .vdiv = 1,
++		  .block_w = { 64, 64, 0, 0 }, .block_h = { 4, 4, 0, 0 }},
++		{ .format = V4L2_PIX_FMT_T62A, .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 1, .comp_planes = 2, .bpp = { 5, 5, 0, 0 }, .bpp_div = { 4, 4, 1, 1 }, .hdiv = 2, .vdiv = 1,
++		  .block_w = { 64, 64, 0, 0 }, .block_h = { 4, 4, 0, 0 }},
++		{ .format = V4L2_PIX_FMT_T62C, .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 1, .comp_planes = 2, .bpp = { 3, 3, 0, 0 }, .bpp_div = { 2, 2, 1, 1 }, .hdiv = 2, .vdiv = 1,
++		  .block_w = { 64, 64, 0, 0 }, .block_h = { 4, 4, 0, 0 }},
++		{ .format = V4L2_PIX_FMT_T548, .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 3, .comp_planes = 3, .bpp = { 1, 1, 1, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1,
++		  .block_w = { 32, 32, 32, 0 }, .block_h = { 4, 4, 4, 0 }},
++		{ .format = V4L2_PIX_FMT_T54A, .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 3, .comp_planes = 3, .bpp = { 5, 5, 5, 0 }, .bpp_div = { 4, 4, 4, 1 }, .hdiv = 1, .vdiv = 1,
++		  .block_w = { 32, 32, 32, 0 }, .block_h = { 4, 4, 4, 0 }},
++		{ .format = V4L2_PIX_FMT_T54C, .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 3, .comp_planes = 3, .bpp = { 3, 3, 3, 0 }, .bpp_div = { 2, 2, 2, 1 }, .hdiv = 1, .vdiv = 1,
++		  .block_w = { 32, 32, 32, 0 }, .block_h = { 4, 4, 4, 0 }},
++		{ .format = V4L2_PIX_FMT_T648, .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 3, .comp_planes = 3, .bpp = { 1, 1, 1, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1,
++		  .block_w = { 64, 64, 64, 0 }, .block_h = { 4, 4, 4, 0 }},
++		{ .format = V4L2_PIX_FMT_T64A, .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 3, .comp_planes = 3, .bpp = { 5, 5, 5, 0 }, .bpp_div = { 4, 4, 4, 1 }, .hdiv = 1, .vdiv = 1,
++		  .block_w = { 64, 64, 64, 0 }, .block_h = { 4, 4, 4, 0 }},
++		{ .format = V4L2_PIX_FMT_T64C, .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 3, .comp_planes = 3, .bpp = { 3, 3, 3, 0 }, .bpp_div = { 2, 2, 2, 1 }, .hdiv = 1, .vdiv = 1,
++		  .block_w = { 64, 64, 64, 0 }, .block_h = { 4, 4, 4, 0 }},
+ 
+ 		/* YUV planar formats, non contiguous variant */
+ 		{ .format = V4L2_PIX_FMT_YUV420M, .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 3, .comp_planes = 3, .bpp = { 1, 1, 1, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 2, .vdiv = 2 },
+@@ -320,6 +418,7 @@
+ 		{ .format = V4L2_PIX_FMT_YUV444M, .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 3, .comp_planes = 3, .bpp = { 1, 1, 1, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
+ 		{ .format = V4L2_PIX_FMT_YVU444M, .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 3, .comp_planes = 3, .bpp = { 1, 1, 1, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 1, .vdiv = 1 },
+ 
++		{ .format = V4L2_PIX_FMT_X423,    .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 3, .comp_planes = 3, .bpp = { 3, 3, 3, 0 }, .bpp_div = { 2, 2, 2, 1 }, .hdiv = 1, .vdiv = 1 },
+ 		{ .format = V4L2_PIX_FMT_NV12M,   .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 2, .comp_planes = 2, .bpp = { 1, 2, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 2, .vdiv = 2 },
+ 		{ .format = V4L2_PIX_FMT_NV21M,   .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 2, .comp_planes = 2, .bpp = { 1, 2, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 2, .vdiv = 2 },
+ 		{ .format = V4L2_PIX_FMT_NV16M,   .pixel_enc = V4L2_PIXEL_ENC_YUV, .mem_planes = 2, .comp_planes = 2, .bpp = { 1, 2, 0, 0 }, .bpp_div = { 1, 1, 1, 1 }, .hdiv = 2, .vdiv = 1 },
+--- a/drivers/media/v4l2-core/v4l2-ioctl.c
++++ b/drivers/media/v4l2-core/v4l2-ioctl.c
+@@ -1311,6 +1311,29 @@
+ 	case V4L2_PIX_FMT_RGB48:	descr = "48-bit RGB 16-16-16"; break;
+ 	case V4L2_PIX_FMT_BGR48_12:	descr = "12-bit Depth BGR"; break;
+ 	case V4L2_PIX_FMT_ABGR64_12:	descr = "12-bit Depth BGRA"; break;
++	case V4L2_PIX_FMT_XBGR30:	descr = "32-bit XBGR 2-10-10-10"; break;
++	case V4L2_PIX_FMT_XBGR40:	descr = "40-bit XBGR 4-12-12-12"; break;
++	case V4L2_PIX_FMT_RGB_BF48:	descr = "48-bit RGB-BF-16-16-16"; break;
++	case V4L2_PIX_FMT_RGB_FP48:	descr = "48-bit RGB-FP-16-16-16"; break;
++	case V4L2_PIX_FMT_RGB_FP323232:	descr = "96-bit RGB-FP-32-32-32"; break;
++	case V4L2_PIX_FMT_RGBA_BF64:	descr = "64-bit RGBA-BF-16-16-16-16"; break;
++	case V4L2_PIX_FMT_RGBA_FP64:	descr = "64-bit RGBA-FP-16-16-16-16"; break;
++	case V4L2_PIX_FMT_RGBA_FP32323232:	descr = "128-bit RGBA-FP-32-32-32-32"; break;
++	case V4L2_PIX_FMT_RGB24P:	descr = "24-bit RGB-8-8-8 plr"; break;
++	case V4L2_PIX_FMT_RGB_BF48P:	descr = "48-bit RGB-BF-16-16-16 plr"; break;
++	case V4L2_PIX_FMT_RGB_FP48P:	descr = "48-bit RGB-FP-16-16-16 plr"; break;
++	case V4L2_PIX_FMT_RGB_FP323232P:	descr = "96-bit RGB-FP-32-32-32 plr"; break;
++	case V4L2_PIX_FMT_RGBA32P:	descr = "32-bit RGBA-8-8-8-8 plr"; break;
++	case V4L2_PIX_FMT_RGBA_BF64P:	descr = "64-bit RGBA-BF-16-16-16-16 plr"; break;
++	case V4L2_PIX_FMT_RGBA_FP64P:	descr = "64-bit RGBA-FP-16-16-16-16 plr"; break;
++	case V4L2_PIX_FMT_RGBA_FP32323232P:	descr = "128-bit RGBA-FP-32-32-32-32 plr"; break;
++	case V4L2_PIX_FMT_RGB24P_4_3:	descr = "24-bit RGB-8-8-8 plr 4x3"; break;
++	case V4L2_PIX_FMT_RGB_BF48P_4_3:	descr = "48-bit RGB-BF-16-16-16 plr 4x3"; break;
++	case V4L2_PIX_FMT_RGB_FP48P_4_3:	descr = "48-bit RGB-FP-16-16-16 plr 4x3"; break;
++	case V4L2_PIX_FMT_RGB_FP323232P_4_3:	descr = "96-bit RGB-FP-32-32-32 plr 4x3"; break;
++	case V4L2_PIX_FMT_GREY_BF16:	descr = "16-bit BF16 Greyscale"; break;
++	case V4L2_PIX_FMT_GREY_FP16:	descr = "16-bit FP16 Greyscale"; break;
++	case V4L2_PIX_FMT_GREY_FP32:	descr = "32-bit FP32 Greyscale"; break;
+ 	case V4L2_PIX_FMT_GREY:		descr = "8-bit Greyscale"; break;
+ 	case V4L2_PIX_FMT_Y4:		descr = "4-bit Greyscale"; break;
+ 	case V4L2_PIX_FMT_Y6:		descr = "6-bit Greyscale"; break;
+@@ -1341,9 +1364,15 @@
+ 	case V4L2_PIX_FMT_UYVY:		descr = "UYVY 4:2:2"; break;
+ 	case V4L2_PIX_FMT_VYUY:		descr = "VYUY 4:2:2"; break;
+ 	case V4L2_PIX_FMT_YUV422P:	descr = "Planar YUV 4:2:2"; break;
++	case V4L2_PIX_FMT_YUV444P:	descr = "3 Planar YUV 4:4:4 8-bit"; break;
+ 	case V4L2_PIX_FMT_YUV411P:	descr = "Planar YUV 4:1:1"; break;
++	case V4L2_PIX_FMT_X403:		descr = "3 Planar YUV 4:4:4 10-bit"; break;
++	case V4L2_PIX_FMT_X423:		descr = "3 Planar YUV 4:4:4 12-bit (N-C)"; break;
+ 	case V4L2_PIX_FMT_Y41P:		descr = "YUV 4:1:1 (Packed)"; break;
+ 	case V4L2_PIX_FMT_YUV444:	descr = "16-bit A/XYUV 4-4-4-4"; break;
++	case V4L2_PIX_FMT_XVUY32:	descr = "32-bit packed XVUY 8-8-8-8"; break;
++	case V4L2_PIX_FMT_AVUY32:	descr = "32-bit packed AVUY 8-8-8-8"; break;
++	case V4L2_PIX_FMT_VUY24:	descr = "24-bit packed VUY 8-8-8"; break;
+ 	case V4L2_PIX_FMT_YUV555:	descr = "16-bit A/XYUV 1-5-5-5"; break;
+ 	case V4L2_PIX_FMT_YUV565:	descr = "16-bit YUV 5-6-5"; break;
+ 	case V4L2_PIX_FMT_YUV24:	descr = "24-bit YUV 4:4:4 8-8-8"; break;
+@@ -1359,6 +1388,7 @@
+ 	case V4L2_PIX_FMT_HI240:	descr = "8-bit Dithered RGB (BTTV)"; break;
+ 	case V4L2_PIX_FMT_M420:		descr = "YUV 4:2:0 (M420)"; break;
+ 	case V4L2_PIX_FMT_YUV48_12:	descr = "12-bit YUV 4:4:4 Packed"; break;
++	case V4L2_PIX_FMT_XVUY10:	descr = "XVUY 2-10-10-10"; break;
+ 	case V4L2_PIX_FMT_NV12:		descr = "Y/UV 4:2:0"; break;
+ 	case V4L2_PIX_FMT_NV21:		descr = "Y/VU 4:2:0"; break;
+ 	case V4L2_PIX_FMT_NV15:		descr = "10-bit Y/UV 4:2:0 (Packed)"; break;
+@@ -1381,12 +1411,28 @@
+ 	case V4L2_PIX_FMT_NV12MT:	descr = "Y/UV 4:2:0 (64x32 MB, N-C)"; break;
+ 	case V4L2_PIX_FMT_NV12MT_16X16:	descr = "Y/UV 4:2:0 (16x16 MB, N-C)"; break;
+ 	case V4L2_PIX_FMT_P012M:	descr = "12-bit Y/UV 4:2:0 (N-C)"; break;
++	case V4L2_PIX_FMT_XV20:		descr = "Y/CrCb 4:2:2 10-bit"; break;
++	case V4L2_PIX_FMT_XV15:		descr = "Y/CrCb 4:2:0 10-bit"; break;
++	case V4L2_PIX_FMT_XV20M:	descr = "Y/CrCb 4:2:2 10-bit (N-C)"; break;
++	case V4L2_PIX_FMT_XV15M:	descr = "Y/CrCb 4:2:0 10-bit (N-C)"; break;
+ 	case V4L2_PIX_FMT_YUV420M:	descr = "Planar YUV 4:2:0 (N-C)"; break;
+ 	case V4L2_PIX_FMT_YVU420M:	descr = "Planar YVU 4:2:0 (N-C)"; break;
+ 	case V4L2_PIX_FMT_YUV422M:	descr = "Planar YUV 4:2:2 (N-C)"; break;
+ 	case V4L2_PIX_FMT_YVU422M:	descr = "Planar YVU 4:2:2 (N-C)"; break;
+ 	case V4L2_PIX_FMT_YUV444M:	descr = "Planar YUV 4:4:4 (N-C)"; break;
+ 	case V4L2_PIX_FMT_YVU444M:	descr = "Planar YVU 4:4:4 (N-C)"; break;
++	case V4L2_PIX_FMT_X012:		descr = "Y/CbCr 4:2:0, 4-12-12-12"; break;
++	case V4L2_PIX_FMT_X012M:	descr = "Y/CbCr 4:2:0, 4-12-12-12 (N-C)"; break;
++	case V4L2_PIX_FMT_X212:		descr = "Y/CbCr 4:2:2, 4-12-12-12"; break;
++	case V4L2_PIX_FMT_X212M:	descr = "Y/CbCr 4:2:2, 4-12-12-12 (N-C)"; break;
++	case V4L2_PIX_FMT_X412:		descr = "Y/CbCr 4:4:4, 4-12-12-12"; break;
++	case V4L2_PIX_FMT_X412M:	descr = "Y/CbCr 4:4:4, 4-12-12-12 (N-C)"; break;
++	case V4L2_PIX_FMT_X016:		descr = "Y/CbCr 4:2:0, 16-16-16"; break;
++	case V4L2_PIX_FMT_X016M:	descr = "Y/CbCr 4:2:0, 16-16-16 (N-C)"; break;
++	case V4L2_PIX_FMT_X216:		descr = "Y/CbCr 4:2:2, 16-16-16"; break;
++	case V4L2_PIX_FMT_X216M:	descr = "Y/CbCr 4:2:2, 16-16-16 (N-C)"; break;
++	case V4L2_PIX_FMT_X416:		descr = "Y/CbCr 4:4:4, 16-16-16"; break;
++	case V4L2_PIX_FMT_X416M:	descr = "Y/CbCr 4:4:4, 16-16-16 (N-C)"; break;
+ 	case V4L2_PIX_FMT_SBGGR8:	descr = "8-bit Bayer BGBG/GRGR"; break;
+ 	case V4L2_PIX_FMT_SGBRG8:	descr = "8-bit Bayer GBGB/RGRG"; break;
+ 	case V4L2_PIX_FMT_SGRBG8:	descr = "8-bit Bayer GRGR/BGBG"; break;
+@@ -1487,6 +1533,54 @@
+ 	case V4L2_META_FMT_GENERIC_CSI2_20:	descr = "8-bit Generic Meta, 20b CSI-2"; break;
+ 	case V4L2_META_FMT_GENERIC_CSI2_24:	descr = "8-bit Generic Meta, 24b CSI-2"; break;
+ 
++	case V4L2_PIX_FMT_T5M8:		descr = "8-bit Grayscale 32x4 tiles"; break;
++	case V4L2_PIX_FMT_T5MA:		descr = "10-bit Grayscale 32x4 tiles"; break;
++	case V4L2_PIX_FMT_T5MC:		descr = "12-bit Grayscale 32x4 tiles "; break;
++	case V4L2_PIX_FMT_T6M8:		descr = "8-bit Grayscale 64x4 tiles"; break;
++	case V4L2_PIX_FMT_T6MA:		descr = "10-bit Grayscale 64x4 tiles"; break;
++	case V4L2_PIX_FMT_T6MC:		descr = "12-bit Grayscale 64x4 tiles"; break;
++	case V4L2_PIX_FMT_T508:		descr = "Y/CbCr 4:2:0 8-bit 32x4 tiles"; break;
++	case V4L2_PIX_FMT_T50A:		descr = "Y/CbCr 4:2:0 10-bit 32x4 tiles"; break;
++	case V4L2_PIX_FMT_T50C:		descr = "Y/CbCr 4:2:0 12-bit 32x4 tiles"; break;
++	case V4L2_PIX_FMT_T608:		descr = "Y/CbCr 4:2:0 8-bit 64x4 tiles"; break;
++	case V4L2_PIX_FMT_T60A:		descr = "Y/CbCr 4:2:0 10-bit 64x4 tiles"; break;
++	case V4L2_PIX_FMT_T60C:		descr = "Y/CbCr 4:2:0 12-bit 64x4 tiles"; break;
++	case V4L2_PIX_FMT_T528:		descr = "Y/CbCr 4:2:2 8-bit 32x4 tiles"; break;
++	case V4L2_PIX_FMT_T52A:		descr = "Y/CbCr 4:2:2 10-bit 32x4 tiles"; break;
++	case V4L2_PIX_FMT_T52C:		descr = "Y/CbCr 4:2:2 12-bit 32x4 tiles"; break;
++	case V4L2_PIX_FMT_T628:		descr = "Y/CbCr 4:2:2 8-bit 64x4 tiles"; break;
++	case V4L2_PIX_FMT_T62A:		descr = "Y/CbCr 4:2:2 10-bit 64x4 tiles"; break;
++	case V4L2_PIX_FMT_T62C:		descr = "Y/CbCr 4:2:2 12-bit 64x4 tiles"; break;
++	case V4L2_PIX_FMT_T548:		descr = "Y/CbCr 4:4:4 8-bit 32x4 tiles"; break;
++	case V4L2_PIX_FMT_T54A:		descr = "Y/CbCr 4:4:4 10-bit 32x4 tiles"; break;
++	case V4L2_PIX_FMT_T54C:		descr = "Y/CbCr 4:4:4 12-bit 32x4 tiles"; break;
++	case V4L2_PIX_FMT_T648:		descr = "Y/CbCr 4:4:4 8-bit 64x4 tiles"; break;
++	case V4L2_PIX_FMT_T64A:		descr = "Y/CbCr 4:4:4 10-bit 64x4 tiles"; break;
++	case V4L2_PIX_FMT_T64C:		descr = "Y/CbCr 4:4:4 12-bit 64x4 tiles"; break;
++	case V4L2_PIX_FMT_HCWNC4_8_4_4:	descr = "32-bit HCWNC4 u8 4x4"; break;
++	case V4L2_PIX_FMT_HCWNC4_BF16_4_4:	descr = "64-bit HCWNC4 BF16 4x4"; break;
++	case V4L2_PIX_FMT_HCWNC4_FP16_4_4:	descr = "64-bit HCWNC4 FP16 4x4"; break;
++	case V4L2_PIX_FMT_HCWNC4_FP32_4_4:	descr = "128-bit HCWNC4 FP32 4x4"; break;
++	case V4L2_PIX_FMT_HCWNC8_8_4_4:	descr = "64-bit HCWNC8 u8 4x4"; break;
++	case V4L2_PIX_FMT_HCWNC8_BF16_4_4:	descr = "128-bit HCWNC8 BF16 4x4"; break;
++	case V4L2_PIX_FMT_HCWNC8_FP16_4_4:	descr = "128-bit HCWNC8 FP16 4x4"; break;
++	case V4L2_PIX_FMT_HCWNC8_FP32_4_4:	descr = "256-bit HCWNC8 FP32 4x4"; break;
++	case V4L2_PIX_FMT_HCWNC4_8_4_3:	descr = "32-bit HCWNC4 u8 4x3"; break;
++	case V4L2_PIX_FMT_HCWNC4_BF16_4_3:	descr = "64-bit HCWNC4 BF16 4x3"; break;
++	case V4L2_PIX_FMT_HCWNC4_FP16_4_3:	descr = "64-bit HCWNC4 FP16 4x3"; break;
++	case V4L2_PIX_FMT_HCWNC4_FP32_4_3:	descr = "128-bit HCWNC4 FP32 4x3"; break;
++	case V4L2_PIX_FMT_HCWNC8_8_4_3:	descr = "64-bit HCWNC8 u8 4x3"; break;
++	case V4L2_PIX_FMT_HCWNC8_BF16_4_3:	descr = "128-bit HCWNC8 BF16 4x3"; break;
++	case V4L2_PIX_FMT_HCWNC8_FP16_4_3:	descr = "128-bit HCWNC8 FP16 4x3"; break;
++	case V4L2_PIX_FMT_HCWNC8_FP32_4_3:	descr = "256-bit HCWNC8 FP32 4x3"; break;
++	case V4L2_PIX_FMT_HCWNC4_8_3_3:	descr = "32-bit HCWNC4 u8 3x3"; break;
++	case V4L2_PIX_FMT_HCWNC4_BF16_3_3:	descr = "64-bit HCWNC4 BF16 3x3"; break;
++	case V4L2_PIX_FMT_HCWNC4_FP16_3_3:	descr = "64-bit HCWNC4 FP16 3x3"; break;
++	case V4L2_PIX_FMT_HCWNC4_FP32_3_3:	descr = "128-bit HCWNC4 FP32 3x3"; break;
++	case V4L2_PIX_FMT_HCWNC8_8_3_3:	descr = "64-bit HCWNC8 u8 3x3"; break;
++	case V4L2_PIX_FMT_HCWNC8_BF16_3_3:	descr = "128-bit HCWNC8 BF16 3x3"; break;
++	case V4L2_PIX_FMT_HCWNC8_FP16_3_3:	descr = "128-bit HCWNC8 FP16 3x3"; break;
++	case V4L2_PIX_FMT_HCWNC8_FP32_3_3:	descr = "256-bit HCWNC8 FP32 3x3"; break;
+ 	default:
+ 		/* Compressed formats */
+ 		flags = V4L2_FMT_FLAG_COMPRESSED;
+--- a/drivers/gpu/drm/drm_fourcc.c
++++ b/drivers/gpu/drm/drm_fourcc.c
+@@ -29,6 +29,7 @@
+ 
+ #include <drm/drm_device.h>
+ #include <drm/drm_fourcc.h>
++#include <drm/drm_print.h>
+ 
+ /**
+  * drm_mode_legacy_fb_format - compute drm fourcc code from legacy description
+@@ -275,6 +276,7 @@
+ 		{ .format = DRM_FORMAT_YVU422,		.depth = 0,  .num_planes = 3, .cpp = { 1, 1, 1 }, .hsub = 2, .vsub = 1, .is_yuv = true },
+ 		{ .format = DRM_FORMAT_YUV444,		.depth = 0,  .num_planes = 3, .cpp = { 1, 1, 1 }, .hsub = 1, .vsub = 1, .is_yuv = true },
+ 		{ .format = DRM_FORMAT_YVU444,		.depth = 0,  .num_planes = 3, .cpp = { 1, 1, 1 }, .hsub = 1, .vsub = 1, .is_yuv = true },
++		{ .format = DRM_FORMAT_Y8,		.depth = 8,  .num_planes = 1, .cpp = { 1, 0, 0 }, .hsub = 1, .vsub = 1, .is_yuv = true },
+ 		{ .format = DRM_FORMAT_NV12,		.depth = 0,  .num_planes = 2, .cpp = { 1, 2, 0 }, .hsub = 2, .vsub = 2, .is_yuv = true },
+ 		{ .format = DRM_FORMAT_NV21,		.depth = 0,  .num_planes = 2, .cpp = { 1, 2, 0 }, .hsub = 2, .vsub = 2, .is_yuv = true },
+ 		{ .format = DRM_FORMAT_NV16,		.depth = 0,  .num_planes = 2, .cpp = { 1, 2, 0 }, .hsub = 2, .vsub = 1, .is_yuv = true },
+@@ -297,6 +299,31 @@
+ 		{ .format = DRM_FORMAT_XVYU2101010,	.depth = 0,  .num_planes = 1, .cpp = { 4, 0, 0 }, .hsub = 1, .vsub = 1, .is_yuv = true },
+ 		{ .format = DRM_FORMAT_XVYU12_16161616,	.depth = 0,  .num_planes = 1, .cpp = { 8, 0, 0 }, .hsub = 1, .vsub = 1, .is_yuv = true },
+ 		{ .format = DRM_FORMAT_XVYU16161616,	.depth = 0,  .num_planes = 1, .cpp = { 8, 0, 0 }, .hsub = 1, .vsub = 1, .is_yuv = true },
++
++		{ .format = DRM_FORMAT_T5M8,		.depth = 0,  .num_planes = 1, .char_per_block = { 128 }, .block_w = { 32 }, .block_h = { 4 }, .hsub = 1, .vsub = 1, .is_yuv = true},
++		{ .format = DRM_FORMAT_T5MA,		.depth = 0,  .num_planes = 1, .char_per_block = { 160 }, .block_w = { 32 }, .block_h = { 4 }, .hsub = 1, .vsub = 1, .is_yuv = true},
++		{ .format = DRM_FORMAT_T5MC,		.depth = 0,  .num_planes = 1, .char_per_block = { 192 }, .block_w = { 32 }, .block_h = { 4 }, .hsub = 1, .vsub = 1, .is_yuv = true},
++		{ .format = DRM_FORMAT_T6M8,		.depth = 0,  .num_planes = 1, .char_per_block = { 256 }, .block_w = { 64 }, .block_h = { 4 }, .hsub = 1, .vsub = 1, .is_yuv = true},
++		{ .format = DRM_FORMAT_T6MA,		.depth = 0,  .num_planes = 1, .char_per_block = { 320 }, .block_w = { 64 }, .block_h = { 4 }, .hsub = 1, .vsub = 1, .is_yuv = true},
++		{ .format = DRM_FORMAT_T6MC,		.depth = 0,  .num_planes = 1, .char_per_block = { 384 }, .block_w = { 64 }, .block_h = { 4 }, .hsub = 1, .vsub = 1, .is_yuv = true},
++		{ .format = DRM_FORMAT_T508,		.depth = 0,  .num_planes = 2, .char_per_block = { 128, 128, 0 }, .block_w = { 32, 32, 0 }, .block_h = { 4, 4, 0 }, .hsub = 2, .vsub = 2, .is_yuv = true},
++		{ .format = DRM_FORMAT_T50A,		.depth = 0,  .num_planes = 2, .char_per_block = { 160, 160, 0 }, .block_w = { 32, 32, 0 }, .block_h = { 4, 4, 0 }, .hsub = 2, .vsub = 2, .is_yuv = true},
++		{ .format = DRM_FORMAT_T50C,		.depth = 0,  .num_planes = 2, .char_per_block = { 192, 192, 0 }, .block_w = { 32, 32, 0 }, .block_h = { 4, 4, 0 }, .hsub = 2, .vsub = 2, .is_yuv = true},
++		{ .format = DRM_FORMAT_T608,		.depth = 0,  .num_planes = 2, .char_per_block = { 256, 256, 0 }, .block_w = { 64, 64, 0 }, .block_h = { 4, 4, 0 }, .hsub = 2, .vsub = 2, .is_yuv = true},
++		{ .format = DRM_FORMAT_T60A,		.depth = 0,  .num_planes = 2, .char_per_block = { 320, 320, 0 }, .block_w = { 64, 64, 0 }, .block_h = { 4, 4, 0 }, .hsub = 2, .vsub = 2, .is_yuv = true},
++		{ .format = DRM_FORMAT_T60C,		.depth = 0,  .num_planes = 2, .char_per_block = { 384, 384, 0 }, .block_w = { 64, 64, 0 }, .block_h = { 4, 4, 0 }, .hsub = 2, .vsub = 2, .is_yuv = true},
++		{ .format = DRM_FORMAT_T528,		.depth = 0,  .num_planes = 2, .char_per_block = { 128, 128, 0 }, .block_w = { 32, 32, 0 }, .block_h = { 4, 4, 0 }, .hsub = 2, .vsub = 1, .is_yuv = true},
++		{ .format = DRM_FORMAT_T52A,		.depth = 0,  .num_planes = 2, .char_per_block = { 160, 160, 0 }, .block_w = { 32, 32, 0 }, .block_h = { 4, 4, 0 }, .hsub = 2, .vsub = 1, .is_yuv = true},
++		{ .format = DRM_FORMAT_T52C,		.depth = 0,  .num_planes = 2, .char_per_block = { 192, 192, 0 }, .block_w = { 32, 32, 0 }, .block_h = { 4, 4, 0 }, .hsub = 2, .vsub = 1, .is_yuv = true},
++		{ .format = DRM_FORMAT_T628,		.depth = 0,  .num_planes = 2, .char_per_block = { 256, 256, 0 }, .block_w = { 64, 64, 0 }, .block_h = { 4, 4, 0 }, .hsub = 2, .vsub = 1, .is_yuv = true},
++		{ .format = DRM_FORMAT_T62A,		.depth = 0,  .num_planes = 2, .char_per_block = { 320, 320, 0 }, .block_w = { 64, 64, 0 }, .block_h = { 4, 4, 0 }, .hsub = 2, .vsub = 1, .is_yuv = true},
++		{ .format = DRM_FORMAT_T62C,		.depth = 0,  .num_planes = 2, .char_per_block = { 384, 384, 0 }, .block_w = { 64, 64, 0 }, .block_h = { 4, 4, 0 }, .hsub = 2, .vsub = 1, .is_yuv = true},
++		{ .format = DRM_FORMAT_T548,		.depth = 0,  .num_planes = 3, .char_per_block = { 128, 128, 128 }, .block_w = { 32, 32, 32 }, .block_h = { 4, 4, 4 }, .hsub = 1, .vsub = 1, .is_yuv = true},
++		{ .format = DRM_FORMAT_T54A,		.depth = 0,  .num_planes = 3, .char_per_block = { 160, 160, 160 }, .block_w = { 32, 32, 32 }, .block_h = { 4, 4, 4 }, .hsub = 1, .vsub = 1, .is_yuv = true},
++		{ .format = DRM_FORMAT_T54C,		.depth = 0,  .num_planes = 3, .char_per_block = { 192, 192, 192 }, .block_w = { 32, 32, 32 }, .block_h = { 4, 4, 4 }, .hsub = 1, .vsub = 1, .is_yuv = true},
++		{ .format = DRM_FORMAT_T648,		.depth = 0,  .num_planes = 3, .char_per_block = { 256, 256, 256 }, .block_w = { 64, 64, 64 }, .block_h = { 4, 4, 4 }, .hsub = 1, .vsub = 1, .is_yuv = true},
++		{ .format = DRM_FORMAT_T64A,		.depth = 0,  .num_planes = 3, .char_per_block = { 320, 320, 320 }, .block_w = { 64, 64, 64 }, .block_h = { 4, 4, 4 }, .hsub = 1, .vsub = 1, .is_yuv = true},
++		{ .format = DRM_FORMAT_T64C,		.depth = 0,  .num_planes = 3, .char_per_block = { 384, 384, 384 }, .block_w = { 64, 64, 64 }, .block_h = { 4, 4, 4 }, .hsub = 1, .vsub = 1, .is_yuv = true},
+ 		{ .format = DRM_FORMAT_Y0L0,		.depth = 0,  .num_planes = 1,
+ 		  .char_per_block = { 8, 0, 0 }, .block_w = { 2, 0, 0 }, .block_h = { 2, 0, 0 },
+ 		  .hsub = 2, .vsub = 2, .has_alpha = true, .is_yuv = true },
+@@ -381,6 +408,31 @@
+ 		{ .format = DRM_FORMAT_S416,            .depth = 0,  .num_planes = 3,
+ 		  .char_per_block = { 2, 2, 2 }, .block_w = { 1, 1, 1 }, .block_h = { 1, 1, 1 },
+ 		  .hsub = 1, .vsub = 1, .is_yuv = true},
++		{ .format = DRM_FORMAT_AVUY,		.depth = 0,  .num_planes = 1, .cpp = { 4, 0, 0 }, .hsub = 1, .vsub = 1, .has_alpha = true },
++		{ .format = DRM_FORMAT_XVUY8888,	.depth = 0,  .num_planes = 1, .cpp = { 4, 0, 0 }, .hsub = 1, .vsub = 1 },
++		{ .format = DRM_FORMAT_XVUY2101010,	.depth = 0,  .num_planes = 1, .cpp = { 4, 0, 0 }, .hsub = 1, .vsub = 1 },
++		{ .format = DRM_FORMAT_Y8,		.depth = 0,  .num_planes = 1, .cpp = { 1, 0, 0 }, .hsub = 1, .vsub = 1 },
++		{ .format = DRM_FORMAT_Y10,		.depth = 0,  .num_planes = 1, .pixels_per_macropixel =  { 3, 0, 0 }, .bytes_per_macropixel = { 4, 0, 0 }, .hsub = 1, .vsub = 1 },
++		{ .format = DRM_FORMAT_XV15,		.depth = 0,
++		  .num_planes = 2, .char_per_block = { 4, 8, 0 },
++		  .block_w = { 3, 3, 0 }, .block_h = { 1, 1, 0 }, .hsub = 2,
++		  .vsub = 2, .is_yuv = true },
++		{ .format = DRM_FORMAT_XV20,		.depth = 0,
++		  .num_planes = 2, .char_per_block = { 4, 8, 0 },
++		  .block_w = { 3, 3, 0 }, .block_h = { 1, 1, 0 }, .hsub = 2,
++		  .vsub = 1, .is_yuv = true },
++		{ .format = DRM_FORMAT_Y10_LE32,        .depth = 0,
++		  .num_planes = 1, .char_per_block =  { 4, 0, 0 },
++		  .block_w = { 3, 0, 0 }, .block_h = { 1, 0, 0 }, .hsub = 1,
++		  .vsub = 1, .is_yuv = true },
++		{ .format = DRM_FORMAT_X403,		.depth = 0,
++		  .num_planes = 3, .char_per_block =  { 4, 4, 4 },
++		  .block_w = { 3, 3, 3 }, .block_h = { 1, 1, 1 },
++		  .hsub = 1, .vsub = 1, .is_yuv = true },
++		{ .format = DRM_FORMAT_X423,		.depth = 0,
++		  .num_planes = 3, .char_per_block = { 3, 3, 3 },
++		  .block_w = { 2, 2, 2 }, .block_h = { 1, 1, 1 }, .hsub = 1,
++		  .vsub = 1, .is_yuv = true, },
+ 	};
+ 
+ 	unsigned int i;
+@@ -494,6 +546,13 @@
+ 	if (!info || plane < 0 || plane >= info->num_planes)
+ 		return 0;
+ 
++	if (info->char_per_block[plane] * 8 %
++	    (drm_format_info_block_width(info, plane) *
++	     drm_format_info_block_height(info, plane))) {
++		pr_warn("unable to return an integer bpp\n");
++		return 0;
++	}
++
+ 	return info->char_per_block[plane] * 8 /
+ 	       (drm_format_info_block_width(info, plane) *
+ 		drm_format_info_block_height(info, plane));
+@@ -521,3 +580,36 @@
+ 			    drm_format_info_block_height(info, plane));
+ }
+ EXPORT_SYMBOL(drm_format_info_min_pitch);
++
++/**
++ * drm_format_plane_width_bytes - bytes of the given width of the plane
++ * @info: DRM format information
++ * @plane: plane index
++ * @width: width to get the number of bytes
++ *
++ * This returns the number of bytes for given @width and @plane.
++ * The @char_per_block or macro pixel information should be valid.
++ *
++ * Returns:
++ * The bytes of @width of @plane. 0 for invalid format info.
++ */
++uint64_t drm_format_plane_width_bytes(const struct drm_format_info *info,
++				 int plane, unsigned int width)
++{
++	if (!info || plane >= info->num_planes)
++		return 0;
++
++	if (info->char_per_block[plane])
++		return drm_format_info_min_pitch(info, plane, width);
++
++	if (WARN_ON(!info->bytes_per_macropixel[plane] ||
++		    !info->pixels_per_macropixel[plane])) {
++		DRM_WARN("Either cpp or macro-pixel info should be valid: %p4cc\n",
++			 &info->format);
++		return 0;
++	}
++
++	return DIV_ROUND_UP(width * info->bytes_per_macropixel[plane],
++			    info->pixels_per_macropixel[plane]);
++}
++EXPORT_SYMBOL(drm_format_plane_width_bytes);

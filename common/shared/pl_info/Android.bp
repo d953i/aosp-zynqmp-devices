@@ -1,0 +1,18 @@
+// Copyright (C) 2026 Dmitriy Ivashin
+// SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
+//
+// PL info: puts the ZynqMP PL design that the boot firmware loaded, and its bitstream's build time, into the device
+// name (Settings > About: "ZCU104 · Bitstream: TRD, built 2021-01-19 14:58"). The boot firmware's U-Boot passes them as
+// androidboot.amd_pl=<design>,<date>,<time> (a17_5_bootfw_zcu104.sh, from the .bit header), so the name always
+// matches the bitstream in BOOT.BIN, also after kernel- or system-only flashes. Writing Settings.Global.DEVICE_NAME
+// needs WRITE_SECURE_SETTINGS: system uid (platform certificate), hence system_ext.
+android_app {
+    name: "PlInfo",
+    srcs: ["src/**/*.java"],
+    platform_apis: true,
+    system_ext_specific: true,
+    certificate: "platform",
+    optimize: {
+        enabled: false,
+    },
+}

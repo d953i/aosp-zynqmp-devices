@@ -23,8 +23,11 @@ AOSP=${AOSP:-$(cd $TOP/../..; pwd)}
 case $TARGET in zcu104*) BOARD=zcu104 ;; *) echo "unknown target $TARGET"; exit 1 ;; esac
 # ZCU104 PL design (zcu104_pl.conf; the environment overrides it): picks the installed device tree
 [ -n "${ZCU104_PL+set}" ] || . $SRC/zcu104_pl.conf
-case "$ZCU104_PL" in ""|zcu104_vcu) ;; *) echo "ZCU104_PL=$ZCU104_PL: empty or zcu104_vcu"; exit 1 ;; esac
+case "$ZCU104_PL" in ""|zcu104_vcu|zcu104_trd) ;; *) echo "ZCU104_PL=$ZCU104_PL: empty, zcu104_vcu or zcu104_trd"; exit 1 ;; esac
+# kernel config fragments: ours, plus the PL video drivers of AMD's HDMI TRD (linux-xlnx / hdmi-modules, imported by
+# kernel/xlnx_import.sh) with ZCU104_PL=zcu104_trd
 FRAGS=$TOP/kernel/zynqmp_android.config
+[ "$ZCU104_PL" = zcu104_trd ] && FRAGS="$FRAGS $TOP/kernel/zynqmp_trd.config"
 KSRC=$AOSP/vendor/amd/kernel_common
 KP=$AOSP/vendor/amd/kernel_prebuilts
 JOBS=${JOBS:-4}
@@ -99,11 +102,13 @@ BASE=$AOSP/kernel/configs/c/android-6.18/android-base.config
   case "$ZCU104_PL" in
     # zcu104_vcu design (stock ZCU104: VCU + rgba2nv12 + 8-plane compositor, no PL pins; patch 0025)
     zcu104_vcu) D=zynqmp-zcu104-revC-vcu.dtb ;;
+    # AMD's VCU HDMI ROI TRD (VCU, HDMI TX/RX, video pipeline; kernel/files, patch 0012)
+    zcu104_trd) D=zynqmp-zcu104-revC-trd.dtb ;;
     *)          D=zynqmp-zcu104-revC.dtb ;;
   esac
   echo "ZCU104_PL=$ZCU104_PL: device tree $D"
   cp -f $OUT/arch/arm64/boot/dts/xilinx/$D $K/dtb/generic/zynqmp-zcu104-revC.dtb
-  # the same switch for the Android build (device/amd/zcu104: Codec2 V4L2 service with the VCU)
+  # the same switch for the Android build (device/amd/zcu104: Codec2 V4L2 service with the VCU, HDMI input app)
   echo "AMD_ZCU104_PL := $ZCU104_PL" > $K/pl.mk
   ls -la $OUT/arch/arm64/boot/Image $OUT/arch/arm64/boot/Image.lz4f
   echo "== done $(date)"

@@ -1,0 +1,37 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] drm: xlnx_pl: mixer: streaming master layer only with its own framebuffer
+
+Setting the DRM primary plane (an overlay layer, xlnx,layer-primary) also enabled the hardware master layer. In
+AMD's ZCU104 VCU HDMI ROI TRD the master layer is a streaming input fed by v_frmbuf_rd, which only runs when the
+master plane itself has a framebuffer. Android's composer uses the primary plane alone, so the mixer waited for
+master-layer pixels forever: no done interrupt, vblank and flip_done timeouts, black HDMI output. Enable the
+master layer with the primary plane only when it is memory-fed or its plane is active.
+
+---
+--- a/drivers/gpu/drm/xlnx_pl/xlnx_mixer.c	2026-12-12 11:20:35.308579781 -0500
++++ b/drivers/gpu/drm/xlnx_pl/xlnx_mixer.c	2026-12-12 11:20:35.308672410 -0500
+@@ -1384,12 +1384,23 @@
+ 		xlnx_mix_layer_disable(mixer_hw, layer_id);
+ 	}
+ 	if (mixer->drm_primary_layer == plane) {
++		struct xlnx_mix_layer_data *master =
++			mixer->hw_master_layer->mixer_layer;
++
+ 		crtc_x = 0;
+ 		crtc_y = 0;
+ 		ret = xlnx_mix_set_active_area(mixer_hw, width, height);
+ 		if (ret)
+ 			return ret;
+-		xlnx_mix_layer_enable(mixer_hw, XVMIX_LAYER_MASTER);
++		/*
++		 * A streaming master layer (fed by an external DMA such as a frame buffer read, ZCU104 VCU
++		 * HDMI TRD layer_0 <- v_frmbuf_rd) only gets pixels while its own plane has a framebuffer.
++		 * Enabled with the primary plane alone (Android's composer) the mixer waited for that
++		 * stream forever: no done interrupt, "flip_done timed out" (2026-12-12). Disabled, the
++		 * mixer draws its background color under the overlay layers.
++		 */
++		if (!master->hw_config.is_streaming || master->layer_regs.is_active)
++			xlnx_mix_layer_enable(mixer_hw, XVMIX_LAYER_MASTER);
+ 	}
+ 	if (layer_id != XVMIX_LAYER_MASTER && layer_id < mixer_hw->max_layers) {
+ 		ret = xlnx_mix_set_layer_window(mixer_hw, layer_id, crtc_x,

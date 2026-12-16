@@ -32,6 +32,14 @@ PRODUCT_VENDOR_PROPERTIES += \
 PRODUCT_VENDOR_PROPERTIES += \
     debug.sf.enable_gl_backpressure=0
 
+# Video (BT.709/BT.601 with the SMPTE 170M transfer, what decoders report) composed as sRGB (SurfaceFlinger's
+# switch for this case): the two curves are nearly the same, and the 170M -> sRGB conversion in SurfaceFlinger's shader made the Mali-400
+# take 38 ms per composition with a video layer (5 ms with it off; RGBA layers alone 5 ms). The PL compositor has
+# no NV12 planes, so every video frame is composed on the GPU: H.264 1080p60 in Next Player 40 -> 54 fps
+# (2026-12-15, SurfaceFlinger presents over 7 s, mostly start-up gaps left).
+PRODUCT_VENDOR_PROPERTIES += \
+    debug.sf.treat_170m_as_sRGB=1
+
 # OpenGL ES 3.x in software for chosen apps only: ANGLE (/system libEGL_angle, always built) on SwiftShader Vulkan.
 # Per app: settings put global angle_gl_driver_selection_pkgs <pkg>; ... angle_gl_driver_selection_values angle.
 # For apps that need ES 3 (Chromium 149 WebView without its GLES2 fallback: init.common.rc). No

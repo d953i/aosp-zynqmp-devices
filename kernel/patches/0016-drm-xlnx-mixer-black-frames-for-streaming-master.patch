@@ -1,0 +1,141 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] drm: xlnx_pl: mixer: black frames for a streaming master layer without framebuffer
+
+Follow-up to 0015 (not enough on the board: still no mixer done interrupt). The Video Mixer reads its master
+layer stream for every frame; in AMD's ZCU104 VCU HDMI ROI TRD that stream comes from v_frmbuf_rd, which runs
+only for a framebuffer on the master plane. Android's composer uses the DRM primary plane (layer_3) alone, so the
+mixer never completed a frame. Stream a black BGR888 buffer of the active size through the master layer's DMA
+while its plane has no framebuffer; stop it when the plane gets one and when the CRTC is turned off.
+
+---
+--- a/drivers/gpu/drm/xlnx_pl/xlnx_mixer.c	2026-12-12 11:30:35.047672902 -0500
++++ b/drivers/gpu/drm/xlnx_pl/xlnx_mixer.c	2026-12-12 11:30:35.047714194 -0500
+@@ -519,6 +519,14 @@
+ 	struct xlnx_bridge *vtc_bridge;
+ 	struct xlnx_bridge *disp_bridge;
+ 	struct drm_bridge *drm_bridge;
++	/* black frames streamed into a streaming master layer without framebuffer */
++	struct dma_interleaved_template *bg_xt;
++	void *bg_vaddr;
++	dma_addr_t bg_dma;
++	size_t bg_size;
++	u32 bg_width;
++	u32 bg_height;
++	bool bg_feeding;
+ };
+ 
+ /**
+@@ -1050,6 +1058,85 @@
+ 	return 0;
+ }
+ 
++/*
++ * A streaming master layer (fed by an external DMA, the ZCU104 VCU HDMI TRD's layer_0 <- v_frmbuf_rd) gets pixels
++ * only while that DMA runs. The mixer IP reads its master stream for every frame, so with no framebuffer on the
++ * master plane (Android's composer uses the DRM primary plane, an overlay layer, alone) it never completed a
++ * frame: no done interrupt, flip_done timeouts, black HDMI (2026-12-12). Then the DMA streams a black BGR888
++ * buffer of the active size instead (the frame buffer read IP repeats the last frame by itself).
++ */
++static void xlnx_mix_master_bg_stop(struct xlnx_mix *mixer)
++{
++	struct dma_chan *chan = mixer->hw_master_layer->dma[0].chan;
++
++	if (!mixer->bg_feeding)
++		return;
++	if (chan)
++		dmaengine_terminate_sync(chan);
++	mixer->bg_feeding = false;
++}
++
++static int xlnx_mix_master_bg_start(struct xlnx_mix *mixer, u32 width,
++				    u32 height)
++{
++	struct xlnx_mix_plane *master = mixer->hw_master_layer;
++	struct dma_chan *chan = master->dma[0].chan;
++	struct dma_async_tx_descriptor *desc;
++	size_t size = (size_t)width * height * 3;
++
++	if (!chan || !master->mixer_layer->hw_config.is_streaming ||
++	    master->mixer_layer->layer_regs.is_active || !width || !height)
++		return -ENODEV;
++	if (mixer->bg_feeding && mixer->bg_width == width &&
++	    mixer->bg_height == height)
++		return 0;
++	xlnx_mix_master_bg_stop(mixer);
++
++	if (!mixer->bg_xt) {
++		mixer->bg_xt = kzalloc(struct_size(mixer->bg_xt, sgl, 1),
++				       GFP_KERNEL);
++		if (!mixer->bg_xt)
++			return -ENOMEM;
++	}
++	if (size > mixer->bg_size) {
++		if (mixer->bg_vaddr)
++			dma_free_coherent(chan->device->dev, mixer->bg_size,
++					  mixer->bg_vaddr, mixer->bg_dma);
++		mixer->bg_size = 0;
++		mixer->bg_vaddr = dma_alloc_coherent(chan->device->dev, size,
++						     &mixer->bg_dma,
++						     GFP_KERNEL);
++		if (!mixer->bg_vaddr)
++			return -ENOMEM;
++		mixer->bg_size = size;
++	}
++	memset(mixer->bg_vaddr, 0, size);
++
++	mixer->bg_xt->src_start = mixer->bg_dma;
++	mixer->bg_xt->numf = height;
++	mixer->bg_xt->frame_size = 1;
++	mixer->bg_xt->sgl[0].size = width * 3;
++	mixer->bg_xt->sgl[0].icg = 0;
++	mixer->bg_xt->dir = DMA_MEM_TO_DEV;
++	mixer->bg_xt->src_sgl = true;
++	mixer->bg_xt->dst_sgl = false;
++	xilinx_xdma_drm_config(chan, DRM_FORMAT_BGR888);
++	desc = dmaengine_prep_interleaved_dma(chan, mixer->bg_xt,
++					      DMA_CTRL_ACK | DMA_PREP_INTERRUPT);
++	if (!desc) {
++		DRM_ERROR("master layer: failed to prepare the black frame DMA\n");
++		return -EIO;
++	}
++	dmaengine_submit(desc);
++	dma_async_issue_pending(chan);
++	mixer->bg_width = width;
++	mixer->bg_height = height;
++	mixer->bg_feeding = true;
++	pr_info("xlnx-mixer: master layer: black %ux%u BGR888 frames (no framebuffer on the streaming layer)\n",
++		width, height);
++	return 0;
++}
++
+ /* apply mode to plane pipe */
+ static void xlnx_mix_plane_commit(struct drm_plane *base_plane)
+ {
+@@ -1058,6 +1145,9 @@
+ 	enum dma_ctrl_flags flags;
+ 	unsigned int i;
+ 
++	/* the master plane's own framebuffer replaces the black frames */
++	if (plane == plane->mixer->hw_master_layer)
++		xlnx_mix_master_bg_stop(plane->mixer);
+ 	/* for xlnx video framebuffer dma, if used */
+ 	xilinx_xdma_drm_config(plane->dma[0].chan, plane->format);
+ 	for (i = 0; i < XVMIX_MAX_NUM_SUB_PLANES; i++) {
+@@ -1399,7 +1489,8 @@
+ 		 * stream forever: no done interrupt, "flip_done timed out" (2026-12-12). Disabled, the
+ 		 * mixer draws its background color under the overlay layers.
+ 		 */
+-		if (!master->hw_config.is_streaming || master->layer_regs.is_active)
++		if (!master->hw_config.is_streaming || master->layer_regs.is_active ||
++		    !xlnx_mix_master_bg_start(mixer, width, height))
+ 			xlnx_mix_layer_enable(mixer_hw, XVMIX_LAYER_MASTER);
+ 	}
+ 	if (layer_id != XVMIX_LAYER_MASTER && layer_id < mixer_hw->max_layers) {
+@@ -3126,6 +3217,7 @@
+ 		xlnx_mix_start(&mixer->mixer_hw);
+ 		break;
+ 	default:
++		xlnx_mix_master_bg_stop(mixer);
+ 		xlnx_mix_stop(&mixer->mixer_hw);
+ 		mdelay(50); /* let IP shut down */
+ 		xlnx_mix_reset(mixer);

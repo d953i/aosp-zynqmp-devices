@@ -5,6 +5,7 @@
 package com.amd.rpudemo;
 
 import android.app.Activity;
+import android.graphics.Insets;
 import android.graphics.Typeface;
 import android.os.Bundle;
 import android.os.Handler;
@@ -16,7 +17,9 @@ import android.os.ServiceSpecificException;
 import android.os.SystemClock;
 import android.text.InputType;
 import android.util.Log;
+import android.view.Gravity;
 import android.view.View;
+import android.view.WindowInsets;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -106,45 +109,63 @@ public class MainActivity extends Activity {
 
     // ---- UI ----
 
+    /*
+     * One page on a 1280x720 (160 dpi) display, no scrolling (2026-12-16): no action bar (the heading names the
+     * app), heading + UI heartbeat on top, then two columns: cores / firmware / latency on the left, the compute
+     * offload on the right. Standard text sizes with room left for a larger system font size; the ScrollView only
+     * takes over beyond that or in smaller windows (split screen).
+     */
     private View buildUi() {
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(16);
-        col.setPadding(pad, pad, pad, pad);
+        if (getActionBar() != null) getActionBar().hide();
 
-        TextView title = text("Cortex-R5F real-time cores", 22, true);
-        col.addView(title);
-        col.addView(text("AMD Zynq UltraScale+ MPSoC (ZCU104): Linux remoteproc + rpmsg, "
-                + "vendor.amd.hardware.rpu HAL", 14, false));
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(20);
+        page.setPadding(pad, dp(8), pad, dp(8));
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(text("Cortex-R5F real-time cores", 22, true));
+        TextView sub = text("AMD Zynq UltraScale+ MPSoC (ZCU104)\nLinux remoteproc + rpmsg, vendor.amd.hardware.rpu HAL",
+                14, false);
+        sub.setGravity(Gravity.END);
+        head.addView(sub, new LinearLayout.LayoutParams(0, -2, 1));
+        page.addView(head);
         mHeartbeat = text("", 14, false);
-        col.addView(mHeartbeat);
+        page.addView(mHeartbeat);
 
-        col.addView(section("Cores"));
-        col.addView(row(button("Refresh", v -> refreshCores()),
+        LinearLayout left = column();
+        left.addView(section("Cores"));
+        left.addView(row(button("Refresh", v -> refreshCores()),
                 button("Start core 0", v -> startCore()),
                 button("Stop core 0", v -> stopCore())));
         mCores = mono();
-        col.addView(mCores);
+        left.addView(mCores);
 
-        col.addView(section("Firmware"));
-        col.addView(row(button("Info", v -> info())));
+        left.addView(section("Firmware"));
+        left.addView(row(button("Info", v -> info())));
         mInfo = mono();
-        col.addView(mInfo);
+        left.addView(mInfo);
 
-        col.addView(section("Messaging latency (rpmsg echo)"));
-        col.addView(row(button("Ping 200 x 64 B", v -> ping(200, 64)),
+        left.addView(section("Messaging latency (rpmsg echo)"));
+        left.addView(row(button("Ping 200 x 64 B", v -> ping(200, 64)),
                 button("Ping 200 x 496 B", v -> ping(200, IRpu.MAX_MESSAGE_SIZE))));
         mPing = mono();
-        col.addView(mPing);
+        left.addView(mPing);
 
-        col.addView(section("Compute offload: count primes below N"));
+        LinearLayout right = column();
+        right.addView(section("Compute offload: count primes below N"));
         mN = new EditText(this);
         mN.setInputType(InputType.TYPE_CLASS_NUMBER);
         // ~0.9 s on the R5, ~0.15 s on an A53 (board 2026-12-13); the cost grows as N^1.5
         mN.setText("200000");
-        mN.setHint("N (up to 100000000)");
-        col.addView(mN);
-        col.addView(row(button("Run on R5", v -> runR5()),
+        mN.setHint("up to 100000000");
+        LinearLayout nRow = row(text("N =", 14, false));
+        nRow.setGravity(Gravity.CENTER_VERTICAL);
+        nRow.addView(mN, new LinearLayout.LayoutParams(dp(220), -2));
+        right.addView(nRow);
+        right.addView(row(button("Run on R5", v -> runR5()),
                 button("Run on A53", v -> runA53()),
                 button("Run both at once", v -> {
                     runR5();
@@ -152,16 +173,38 @@ public class MainActivity extends Activity {
                 })));
         mR5Result = mono();
         mA53Result = mono();
-        col.addView(mR5Result);
-        col.addView(mA53Result);
-        col.addView(text("Same algorithm on both (trial division by odd numbers). The R5 runs it in bare-metal "
+        right.addView(mR5Result);
+        right.addView(mA53Result);
+        TextView note = text("Same algorithm on both (trial division by odd numbers). The R5 runs it in bare-metal "
                 + "firmware at ~500 MHz; the A53 runs ART-compiled Java at up to 1.33 GHz. While the R5 works, "
-                + "all four A53 cores stay free for Android.", 13, false));
+                + "all four A53 cores stay free for Android.", 13, false);
+        note.setPadding(0, dp(12), 0, 0);
+        right.addView(note);
+
+        LinearLayout cols = new LinearLayout(this);
+        cols.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
+        lp.setMarginEnd(dp(32));
+        cols.addView(left, lp);
+        cols.addView(right, new LinearLayout.LayoutParams(0, -2, 1));
+        page.addView(cols);
 
         ScrollView scroll = new ScrollView(this);
-        scroll.setFitsSystemWindows(true);
-        scroll.addView(col);
+        scroll.addView(page);
+        // edge to edge (SDK 35+): keep clear of the status bar, the taskbar / navigation buttons and cutouts
+        scroll.setOnApplyWindowInsetsListener((v, in) -> {
+            Insets i = Insets.max(in.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars()),
+                    in.getInsets(WindowInsets.Type.displayCutout()));
+            v.setPadding(i.left, i.top, i.right, i.bottom);
+            return WindowInsets.CONSUMED;
+        });
         return scroll;
+    }
+
+    private LinearLayout column() {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        return c;
     }
 
     private TextView text(String s, int sp, boolean bold) {
@@ -169,13 +212,13 @@ public class MainActivity extends Activity {
         t.setText(s);
         t.setTextSize(sp);
         if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
-        t.setPadding(0, dp(4), 0, dp(4));
+        t.setPadding(0, dp(2), 0, dp(2));
         return t;
     }
 
     private TextView section(String s) {
         TextView t = text(s, 18, true);
-        t.setPadding(0, dp(16), 0, dp(4));
+        t.setPadding(0, dp(10), 0, dp(2));
         return t;
     }
 

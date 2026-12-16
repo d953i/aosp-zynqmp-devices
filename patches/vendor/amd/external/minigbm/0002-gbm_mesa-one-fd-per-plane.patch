@@ -1,0 +1,19 @@
+diff --git a/gbm_mesa_driver/gbm_mesa_internals.cpp b/gbm_mesa_driver/gbm_mesa_internals.cpp
+--- a/gbm_mesa_driver/gbm_mesa_internals.cpp
++++ b/gbm_mesa_driver/gbm_mesa_internals.cpp
+@@ -475,8 +475,13 @@
+ 
+ 	auto priv = new GbmMesaBoPriv();
+ 	bo->inode = drv_get_inode(alloc_args.out_fd);
+-	for (size_t plane = 0; plane < bo->meta.num_planes; plane++) {
+-		priv->fds[plane] = UniqueFd(alloc_args.out_fd);
++	/* All planes are in the one buffer, but every UniqueFd closes its fd: one fd each (as
++	 * dmabuf_driver does). Wrapping out_fd in each plane closed it once per plane, and the extra
++	 * close()s hit whatever reused the number meanwhile, e.g. a binder reply's dup on another
++	 * thread: fdsan abort in the allocator after NV12/YV12 (2-3 plane) buffers were freed. */
++	priv->fds[0] = UniqueFd(alloc_args.out_fd);
++	for (size_t plane = 1; plane < bo->meta.num_planes; plane++) {
++		priv->fds[plane] = UniqueFd(dup(alloc_args.out_fd));
+ 	}
+ 
+ 	priv->map_stride = alloc_args.out_map_stride;

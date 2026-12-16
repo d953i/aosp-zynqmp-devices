@@ -1,0 +1,65 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] media: xilinx-dma: chroma plane gap for every buffer
+
+For formats with one buffer per plane (NV12M, ...), the gap between the end of the luma plane and the chroma
+plane, which the DMA engine adds to find the chroma address, was only updated when the chroma plane lay above
+the luma plane. A buffer with its chroma plane below kept the previous buffer's gap: the frame buffer write
+DMA wrote that buffer's chroma into memory of other processes. On the AMD ZynqMP ZCU104 TRD (HDMI capture
+through the Android external camera HAL, NV12M) every streaming session corrupted memory: system_server,
+SurfaceFlinger, SystemUI, cameraserver crashed at 0x808080... (chroma of a black frame).
+
+Compute the gap for every buffer with wrap-around (the engine's 64-bit address sum gives the right address
+either way), set it for memory-to-device too (src_icg, which the engine uses there and which was never set),
+and drop a three-plane buffer whose planes are not equally spaced (the engine has one gap for both).
+
+---
+--- a/drivers/media/platform/xilinx/xilinx-dma.c	2026-12-16 11:06:39.506828885 -0500
++++ b/drivers/media/platform/xilinx/xilinx-dma.c	2026-12-16 11:06:39.508290188 -0500
+@@ -649,17 +649,27 @@
+ 		if (dma->fmtinfo->buffers == 1) {
+ 			dma->sgl.dst_icg = (size_t)bpl *
+ 					      (pix_mp->height - dma->r.height);
++			dma->sgl.src_icg = dma->sgl.dst_icg;
+ 		} else {
+-			/* Handling non-contiguous data with mplanes */
++			/*
++			 * Handling non-contiguous data with mplanes. The DMA engine places the chroma plane at
++			 * start + numf * stride + icg (64-bit, wrapping), so the gap is set for every buffer,
++			 * also when the plane lies below the luma plane: the old "if (chroma_addr > addr)" kept
++			 * the previous buffer's gap for those, and the frame buffer write DMA then wrote the
++			 * chroma into memory of other processes (ZCU104 TRD HDMI capture, NV12M from the Android
++			 * external camera HAL, 2026-12-16). Set src_icg too: memory-to-device uses that one.
++			 */
+ 			if (dma->fmtinfo->buffers == 2 || dma->fmtinfo->buffers == 3) {
+ 				dma_addr_t chroma_addr =
+ 					vb2_dma_contig_plane_dma_addr(vb, 1);
+ 				luma_size = bpl * dma->xt.numf;
+-				if (chroma_addr > addr)
+-					dma->sgl.dst_icg = chroma_addr -
+-						addr - luma_size;
++				dma->sgl.dst_icg = (size_t)(chroma_addr - addr - luma_size);
++				dma->sgl.src_icg = dma->sgl.dst_icg;
+ 			}
+-			/* Handle the 3rd plane for Y_U_V8 */
++			/*
++			 * Handle the 3rd plane for Y_U_V8. The DMA engine has one gap for both planes; it
++			 * places the third plane at chroma + numf * stride + icg, so that must hold for both.
++			 */
+ 			if (dma->fmtinfo->buffers == 3) {
+ 				dma_addr_t chroma_addr =
+ 					vb2_dma_contig_plane_dma_addr(vb, 1);
+@@ -667,9 +677,11 @@
+ 					vb2_dma_contig_plane_dma_addr(vb, 2);
+ 				u32 chroma_size = bpl * dma->xt.numf;
+ 
+-				if (third_plane_addr > chroma_addr)
+-					dma->sgl.dst_icg = third_plane_addr -
+-						chroma_addr - chroma_size;
++				if ((size_t)(third_plane_addr - chroma_addr - chroma_size) != dma->sgl.dst_icg) {
++					dev_err(dma->xdev->dev, "planes not equally spaced, buffer dropped\n");
++					vb2_buffer_done(&buf->buf.vb2_buf, VB2_BUF_STATE_ERROR);
++					return;
++				}
+ 			}
+ 		}
+ 	} else {

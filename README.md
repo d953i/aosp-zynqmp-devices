@@ -13,6 +13,12 @@ puts this repository at `device/amd` in the AOSP tree, next to:
 | `vendor/amd/bootloader/*` | AMD `xilinx_v2026.2` FSBL/PMU firmware (embeddedsw), TF-A, U-Boot |
 | `vendor/amd/external/*` | GloDroid's graphics stack: aospext (Mesa lima for the Mali-400 MP2 via meson), minigbm |
 
+![AOSP 17 on the ZCU104: quick settings, Settings > About tablet, RPU Demo, HEVC 1080p30 playback in the VCU](docs/zcu104_demo.gif)
+
+*The ZCU104 with the `zcu104_vcu` design, recorded on the board itself (`screenrecord`, 6 fps here): brightness in
+quick settings, Settings > About tablet (model, Android version), RPU Demo (rpmsg ping, Cortex-R5F compute), then
+Next Player playing an HEVC 1080p30 clip in the VCU decoder. The cursor is a virtual USB mouse (uinput).*
+
 ## Contents
 
 1. [Features](#1-features)
@@ -40,7 +46,7 @@ loads and the device tree that matches it (`ZCU104_PL` in `scripts/zcu104_pl.con
 |---|---|---|---|---|
 | **zcu104** (CPU only) | empty | supported | H.264 720p30: 24<br>HEVC 1080p30: 12<br>(software decoders, below real time) | The processing system only, no bitstream: Android on the A53s, Mali-400 composition, DisplayPort with audio and brightness, R5F, EEPROM, Ethernet, USB, SATA. No hardware video codecs (software codecs only), no PL compositor. For bring-up, or as the base for your own PL design. |
 | **zcu104_vcu** | `zcu104_vcu` (default) | supported | H.264 720p30: 30<br>HEVC 1080p30: 30<br>H.264 1080p60: 40<br>(VCU, full rate up to 1080p30) | Everything in this README: VCU H.264 encoder and H.264/HEVC decoder in MediaCodec, 8-plane PL display compositor, PL RGBA->NV12 converter. Prebuilt design included (`bootfw/xsa/zcu104_vcu.xsa`, bitstream also in `bitstreams/`), no PL pins and no PL DDR: any stock ZCU104. |
-| **zcu104_trd** | | coming soon | | AMD's ZCU104 VCU HDMI targeted reference design: HDMI 2.0 input (capture as a camera) and HDMI 2.0 output (a second display) next to DisplayPort, with the VCU. Needs the TRD's design files from AMD (login). |
+| **zcu104_trd** | `zcu104_trd` | supported, AMD's design not included | as CPU only<br>(software decoders) | AMD's ZCU104 VCU HDMI ROI targeted reference design (TRD) 2020.2: HDMI input as an Android camera (HDMI Input app: view and record), HDMI output as a second display next to DisplayPort, VCU H.264 encoder. You download the design from AMD yourself (AMD account); its HDMI cores carry an evaluation licence and **stop after about 4 hours** until the next reboot. See [PL design `zcu104_trd`](#pl-design-zcu104_trd). |
 
 Every configuration has the same Android, kernel, boot flow, R5F and EEPROM support; only the PL hardware differs.
 Frames/s: the demo clips shown by Next Player on the 1280x720 screen (VCU), and how fast the software decoders
@@ -83,6 +89,8 @@ decode them (CPU only); details in [PL design `zcu104_vcu`](#pl-design-zcu104_vc
 | **USB 3.0 host** | keyboard, mouse, storage, UVC webcams (external camera provider) |
 | **M.2 SATA** | Android on an SSD, fastboot writes it over Ethernet |
 | **Serial console** | USB-UART, 115200 8N1 |
+| **HDMI output** (zcu104_trd) | second Android display through AMD's video mixer and HDMI 2.0 TX subsystem (evaluation licence: ~4 h) |
+| **HDMI input** (zcu104_trd) | camera for Android apps through the external camera HAL (HDMI 2.0 RX subsystem, VPSS scaler, frame buffer write), HDMI Input app |
 
 ### PL design `zcu104_vcu`
 
@@ -108,6 +116,55 @@ Video decoding, CPU only (Android's software decoders on the four A53s) vs CPU +
 limits the VCU figures; the VCU alone decodes 1080p60 at ~175 frames/s). "Shown": frames the player put on the
 screen (SurfaceFlinger), with zero-copy output. On a CPU-only image the player has only the software decoders, so
 both demo clips stutter there.
+
+### PL design `zcu104_trd`
+
+AMD's [Zynq UltraScale+ MPSoC ZCU104 VCU HDMI ROI 2020.2](https://xilinx-wiki.atlassian.net/wiki/spaces/A/pages/1268973650/Zynq+UltraScale+MPSoC+ZCU104+VCU+HDMI+ROI+2020.2)
+targeted reference design (rdf0428), the newest HDMI design AMD has published for the ZCU104, with Android drivers
+for its HDMI and video IP (AMD's linux-xlnx and hdmi-modules drivers, ported to the 6.18 kernel). It uses the
+board's HDMI connectors (stock ZCU104, nothing to add).
+
+**Not included in this repository:** AMD's design is under AMD's licence and contains IP under an evaluation
+licence, so everyone downloads it from AMD:
+
+1. Download `rdf0428-zcu104-vcu-hdmi-roi-2020-2.zip` (1.5 GB) from the wiki page above ("Download zip"; AMD asks you
+   to sign in with an AMD account and accept its terms).
+2. From the zip copy only `rdf0428-zcu104-vcu-hdmi-roi-2020-2/pl/prebuild/zcu104_ROI_HDMI.xsa` (the Vivado hardware
+   platform with its bitstream) to `device/amd/bootfw/xsa/zcu104_ROI_HDMI.xsa` (the XSA of `zcu104_vcu` is already
+   there). Another place: `ZCU104_PL_XSA=<path>` in `scripts/zcu104_pl.conf`. Do not add it to git.
+3. Set `ZCU104_PL=zcu104_trd` in `scripts/zcu104_pl.conf` (or as a variable) and run `a17_4` to `a17_7`, then flash
+   all images ([Build](#4-build)). Without the XSA `a17_5` stops and says where to put it.
+
+The rest of the zip is not used: `image/bootfiles/system.bit` is AMD's Vitis build with a DPU and does not match
+this XSA, and the TRD's own PS settings (`psu_init`, DDR4-2133) hang this board's boot in the DDR training, so
+`a17_5` takes the PS setup from the `zcu104_vcu` XSA (DDR4-2400, as every configuration here) and only the PL
+clock, PS-PL port widths and PL resets from the TRD's XSA. BOOT.BIN gets the bitstream inside the TRD's XSA.
+
+**Evaluation licence: about 4 hours of HDMI.** The TRD's HDMI 1.4/2.0 TX and RX subsystems (AMD PG235/PG236) are
+built with AMD's hardware evaluation licence. AMD documents that such a core "stops transmitting HDMI Stream after
+timeout", based on its AXI-Lite clock: about 4 hours at 100 MHz, which is the TRD's clock. Then the HDMI output goes
+dark and the HDMI input delivers no frames; Android, DisplayPort and everything else keep running. Reboot (or power
+cycle) the board for another 4 hours: the FSBL loads the bitstream again at every boot. Without the time limit you
+need AMD's HDMI TX/RX subsystem licences and your own build of the design.
+
+What you get, next to the other configurations:
+
+| | zcu104 (CPU only) | zcu104_vcu | zcu104_trd |
+|---|---|---|---|
+| PL design | none | ours, included (Vivado 2025.2) | AMD's TRD 2020.2, you download it |
+| Display | DisplayPort | DisplayPort | DisplayPort + **HDMI output** (a second Android display; 1280x720 60 Hz tested, the mixer layer is up to 1920 wide) |
+| Display composition | Mali-400 + DPSUB | 8-plane PL compositor | Mali-400 + DPSUB (DP), video mixer (HDMI); SurfaceFlinger composes in BGRA (the mixer scans out ARGB only) |
+| HDMI input | no | no | **yes**: Android camera (external camera HAL), 1920x1080 / 1280x720 / 960x540 / 640x360 at 60 or 30 frames/s (VPSS scaler), NV12; HDMI Input app: full-screen view and recording |
+| VCU encoder (H.264) | no | yes, fed by the PL RGBA->NV12 converter | yes (HDMI input recording, screen recording; no PL converter) |
+| VCU decoder (H.264/HEVC) | no (software) | yes | no (software decoders; not enabled in the TRD device tree yet) |
+| PL clock | | 333 MHz | 100 MHz (AXI-Lite), video clocks from the HDMI PHY |
+| Time limit | | | HDMI TX/RX stop after ~4 h (evaluation licence), reboot |
+| Settings > About | "ZCU104 · No bitstream" | "ZCU104 · Bitstream: VCU, built ..." | "ZCU104 · Bitstream: TRD, built 2021-01-19 14:58" |
+| R5F, EEPROM, Ethernet, USB, SATA, DP audio | yes | yes | yes |
+
+Not supported with `zcu104_trd`: the TRD's ROI (region-of-interest) encoding demo and its DPU (Vitis AI), HDMI
+audio (in and out), HDCP, HDR, 4K modes (not tested), the TRD's multi-scaler. The HDMI output is a second display:
+Android's boot animation and lock screen stay on DisplayPort.
 
 ### Apps and tools in the image
 
@@ -193,7 +250,8 @@ Options (environment variables, e.g. `JOBS=8 ./a17_6_build.sh zcu104`):
 - `CHROME_APK=<path>` for `a17_3`: Google Chrome preinstalled in the image, from an arm64 standalone APK you
   downloaded yourself (`common/shared/apps/google_chrome/README.md` says which one and how to check it).
 - Configuration ([Supported configurations](#supported-configurations)): `ZCU104_PL` in `zcu104_pl.conf` in this
-  folder (empty for CPU only, or `zcu104_vcu`, the default), or as a variable (`ZCU104_PL= ./a17_4_kernel.sh zcu104`,
+  folder (empty for CPU only, `zcu104_vcu`, the default, or `zcu104_trd` with AMD's XSA, see
+  [PL design `zcu104_trd`](#pl-design-zcu104_trd)), or as a variable (`ZCU104_PL= ./a17_4_kernel.sh zcu104`,
   the same for `a17_5`). After changing it run `a17_4` to `a17_7` again and flash **all** images: BOOT.BIN (bitstream) and the device tree must match, the PL
   nodes hang the bus without the bitstream.
 
@@ -296,7 +354,10 @@ Every writer fills slots a and b with the same images, so U-Boot can fall back t
 - **Updates:** A/B slots with fastboot, no OTA updates (no Virtual A/B).
 - **Build host:** the AOSP build needs ~4 GB of RAM per job: with 64 GB use `JOBS=14` or fewer, more jobs run out
   of memory.
-- **Boards:** ZCU104 only for now; Kria KV260 and the HDMI configuration (`zcu104_trd`) are coming.
+- **Boards:** ZCU104 only for now; Kria KV260 is coming.
+- **zcu104_trd:** AMD's design is not included (download it from AMD); its HDMI cores stop after about 4 hours
+  (evaluation licence, reboot to restart them); no VCU decoder, no HDMI audio. See
+  [PL design `zcu104_trd`](#pl-design-zcu104_trd).
 - **userdebug builds:** this is a development image (adb root, test tools in the image, SELinux enforcing), not a
   hardened release.
 ## 8. Repository layout
@@ -309,10 +370,11 @@ Products and board files at the top, everything else next to them.
 | `zcu104/` | ZCU104 device and product (`lunch zcu104-cp4a-userdebug`) |
 | `vendor/amd/` | board files copied into the tree's `vendor/amd` by step 2 (kernel/dtb hookup, VCU firmware) |
 | `kernel/` | kernel config fragment (`zynqmp_android.config`), added files (`files/`), patches (`patches/`) |
-| `bootfw/` | U-Boot config fragment and patches, the zcu104_vcu XSA (`xsa/`) |
+| `bootfw/` | U-Boot config fragment and patches, the zcu104_vcu XSA (`xsa/`; AMD's TRD XSA goes there too, you add it) |
 | `bitstreams/` | prebuilt bitstreams (`zcu104_vcu.bit`, the same as in the XSA): the one BOOT.BIN gets by default |
 | `patches/<project>/` | patches on AOSP / GloDroid projects (drm_hwcomposer, Mesa, v4l2_codec2, frameworks, minigbm) |
 | `scripts/` | build steps `a17_*.sh`, PL design switch `zcu104_pl.conf`, flashing (`fastboot/`), SD card tools (`sdcard/`) |
+| `docs/` | the demo GIF at the top of this README |
 
 ## 9. Licences
 
@@ -324,4 +386,6 @@ products is published under the same licence; or a commercial licence for produc
 Files with a licence notice of their own keep that licence (Apache-2.0 for Android files, GPL-2.0 for kernel files), and
 patches are under the licence of the project they change. Third-party binaries: the VCU
 firmware (`vendor/amd/common/firmware/vcu`, Allegro DVT / AMD licence files next to it). The zcu104_vcu XSA contains
-AMD IP (VCU, Zynq UltraScale+ PS configuration).
+AMD IP (VCU, Zynq UltraScale+ PS configuration). AMD's TRD (`zcu104_trd`) is not part of this repository: it stays
+under AMD's licence, and its HDMI subsystems under AMD's evaluation licence. The kernel drivers for its IP
+(`kernel/files`, from AMD's linux-xlnx and hdmi-modules) keep their GPL-2.0 notices.

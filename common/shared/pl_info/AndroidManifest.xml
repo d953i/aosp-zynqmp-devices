@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright (C) 2026 Dmitriy Ivashin
+     SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
+
+     PL info: device name = model + the PL design and bitstream build time of the boot firmware (see Android.bp).
+     No activity: a boot receiver only.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+          package="com.amd.plinfo"
+          android:sharedUserId="android.uid.system">
+
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
+
+    <application android:label="PL info"
+                 android:directBootAware="true"
+                 android:hasCode="true">
+        <receiver android:name=".BootReceiver"
+                  android:directBootAware="true"
+                  android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

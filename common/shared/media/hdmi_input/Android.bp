@@ -1,0 +1,16 @@
+// Copyright (C) 2026 Dmitriy Ivashin
+// SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
+//
+// HDMI Input: full-screen viewer for a video input that the external camera HAL offers (the ZCU104 TRD's HDMI RX:
+// kernel patch 0031), with recording to Movies/ through MediaRecorder (H.264, the VCU encoder). Camera2 API only,
+// no AndroidX. AOSP's Camera2 app looks for back/front cameras only, the HAL reports LENS_FACING_EXTERNAL.
+android_app {
+    name: "HdmiInput",
+    srcs: ["src/**/*.java"],
+    sdk_version: "current",
+    product_specific: true,
+    certificate: "platform",
+    optimize: {
+        enabled: false,
+    },
+}

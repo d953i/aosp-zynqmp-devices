@@ -14,6 +14,9 @@ genfscon sysfs /devices/platform/axi/fd0c0000.ahci u:object_r:sysfs_devices_bloc
 # PL display compositor (the KMS card then): gralloc and system_server read its uevent the same way, else minigbm
 # cannot pick its card (2026-12-14). zcu104_vcu design (ZCU104_PL=zcu104_vcu, zynqmp-zcu104-revC-vcu.dts)
 genfscon sysfs /devices/platform/zcu104-vcu-bus/80110000.pl_compositor u:object_r:sysfs_gpu:s0
+# TRD video mixer (ZCU104_PL=zcu104_trd, HDMI TX: DRM card2): the same uevent reads by every graphics client, SystemUI,
+# system_server and media codecs (79 denials per boot on the 2026-12-16 full build)
+genfscon sysfs /devices/platform/trd-pl-bus/a00c0000.v_mix u:object_r:sysfs_gpu:s0
 # DP AUX I2C subtree: the DDC/CI monitor backlight (kernel ddcci_dp_bl, /sys/class/backlight/ddcci-dp) that the
 # composer writes; more specific than the display's sysfs_gpu prefix above
 genfscon sysfs /devices/platform/axi/fd4a0000.display/i2c- u:object_r:sysfs_ddcci_backlight:s0

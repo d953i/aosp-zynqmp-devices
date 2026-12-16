@@ -1,0 +1,274 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] media: xilinx: dma: frame sizes, rates and converter formats for camera HALs
+
+The Android external camera HAL (and other plain V4L2 capture applications) needs VIDIOC_ENUM_FRAMESIZES,
+VIDIOC_ENUM_FRAMEINTERVALS and VIDIOC_G_PARM/S_PARM on the capture node, and sets the format on the video node
+only. A capture node whose pipeline ends in a scaler (ZCU104 HDMI TRD: HDMI RX -> VPSS scaler -> frmbuf_wr) can
+list the sizes and rates it offers in its DT node: aosp,frame-sizes = <w h ...>, aosp,frame-rates = <fps ...>.
+For such a node, at stream on the subdevice in front of the DMA gets the formats itself: sink pads the format of
+their upstream source pads (the receiver's detected format; no input signal: -ENOLINK), the source pad the video
+node's size and media bus code. That happens before the media pipeline start, which validates the links against
+these formats. Nodes without the properties keep the media controller behaviour.
+
+The multi-planar try/set format never filled in num_planes: G_FMT/S_FMT returned 0 planes. Set it to the
+format's number of memory buffers.
+
+---
+--- a/drivers/media/platform/xilinx/xilinx-dma.h	2026-12-16 09:32:19.652401293 -0500
++++ b/drivers/media/platform/xilinx/xilinx-dma.h	2026-12-16 09:32:19.652571588 -0500
+@@ -105,6 +105,7 @@
+  * @low_latency_cap: Low latency capture mode
+  * @layout_formatter: DMA channel is AI layout formatter device
+  * @xdma: Read-only ops table for this channel (framebuffer vs AI layout formatter)
++ * @timeperframe: frame interval set by VIDIOC_S_PARM (DT aosp,frame-rates)
+  */
+ struct xvip_dma {
+ 	struct list_head list;
+@@ -141,6 +142,7 @@
+ 	u32 low_latency_cap;
+ 	bool layout_formatter;
+ 	const struct xvip_xdma_ops *xdma;
++	struct v4l2_fract timeperframe;
+ };
+ 
+ #define to_xvip_dma(vdev)	container_of(vdev, struct xvip_dma, video)
+--- a/drivers/media/platform/xilinx/xilinx-dma.c	2026-12-16 09:32:19.653676422 -0500
++++ b/drivers/media/platform/xilinx/xilinx-dma.c	2026-12-16 09:32:19.653914495 -0500
+@@ -107,6 +107,201 @@
+ }
+ 
+ /* -----------------------------------------------------------------------------
++ * Frame sizes and rates for camera HALs
++ *
++ * Applications that do not use the media controller (the Android external camera HAL, plain V4L2 capture apps)
++ * enumerate the capture node's frame sizes and intervals, set the format on the video node only and need
++ * VIDIOC_G_PARM/S_PARM. A video node whose pipeline ends in a scaler lists the sizes it offers in its DT node
++ * (aosp,frame-sizes = <w h ...>, aosp,frame-rates = <fps ...>). For such a node the driver also sets the formats of
++ * the subdevice in front of the DMA at stream on: its sink pads take the format of their upstream source pads (an
++ * HDMI receiver's detected format), its source pad the size and media bus code of the video node. Without the
++ * properties nothing changes (the media controller sets the formats).
++ */
++
++#define XVIP_DMA_MAX_SIZES	16
++#define XVIP_DMA_MAX_RATES	8
++
++static int xvip_dma_of_u32s(struct xvip_dma *dma, const char *prop, u32 *v,
++			    int max)
++{
++	struct device_node *np = dma->xdev->dev->of_node;
++	int n = of_property_count_u32_elems(np, prop);
++
++	if (n <= 0)
++		return -ENOTTY;
++	n = min(n, max);
++	if (of_property_read_u32_array(np, prop, v, n))
++		return -ENOTTY;
++	return n;
++}
++
++/* the pixel format matches the media bus code of the subdevice in front of the DMA */
++static bool xvip_dma_fourcc_ok(struct xvip_dma *dma, u32 fourcc)
++{
++	const struct xvip_video_format *info = xvip_get_format_by_fourcc(fourcc);
++	struct v4l2_subdev_format fmt = {
++		.which = V4L2_SUBDEV_FORMAT_ACTIVE,
++	};
++	struct v4l2_subdev *subdev;
++
++	if (IS_ERR(info))
++		return false;
++	subdev = xvip_dma_remote_subdev(&dma->pad, &fmt.pad);
++	if (!subdev || v4l2_subdev_call(subdev, pad, get_fmt, NULL, &fmt) < 0)
++		return false;
++	return info->code == fmt.format.code;
++}
++
++static int xvip_dma_enum_framesizes(struct file *file, void *fh,
++				    struct v4l2_frmsizeenum *fsize)
++{
++	struct xvip_dma *dma = to_xvip_dma(file_to_v4l2_fh(file)->vdev);
++	u32 v[2 * XVIP_DMA_MAX_SIZES];
++	int n = xvip_dma_of_u32s(dma, "aosp,frame-sizes", v, ARRAY_SIZE(v));
++
++	if (n < 0)
++		return n;
++	if (fsize->index >= n / 2 || !xvip_dma_fourcc_ok(dma, fsize->pixel_format))
++		return -EINVAL;
++	fsize->type = V4L2_FRMSIZE_TYPE_DISCRETE;
++	fsize->discrete.width = v[2 * fsize->index];
++	fsize->discrete.height = v[2 * fsize->index + 1];
++	return 0;
++}
++
++static int xvip_dma_enum_frameintervals(struct file *file, void *fh,
++					struct v4l2_frmivalenum *fival)
++{
++	struct xvip_dma *dma = to_xvip_dma(file_to_v4l2_fh(file)->vdev);
++	u32 sz[2 * XVIP_DMA_MAX_SIZES], fps[XVIP_DMA_MAX_RATES];
++	int ns = xvip_dma_of_u32s(dma, "aosp,frame-sizes", sz, ARRAY_SIZE(sz));
++	int nr = xvip_dma_of_u32s(dma, "aosp,frame-rates", fps, ARRAY_SIZE(fps));
++	int i;
++
++	if (ns < 0 || nr < 0)
++		return -ENOTTY;
++	if (fival->index >= nr || !fps[fival->index] ||
++	    !xvip_dma_fourcc_ok(dma, fival->pixel_format))
++		return -EINVAL;
++	for (i = 0; i + 1 < ns; i += 2)
++		if (sz[i] == fival->width && sz[i + 1] == fival->height)
++			break;
++	if (i + 1 >= ns)
++		return -EINVAL;
++	fival->type = V4L2_FRMIVAL_TYPE_DISCRETE;
++	fival->discrete.numerator = 1;
++	fival->discrete.denominator = fps[fival->index];
++	return 0;
++}
++
++/*
++ * The frame rate is the one of the source (the DMA writes every frame the pipeline delivers); S_PARM picks the
++ * nearest listed rate, so that a HAL which sets the rate it enumerated reads back what it set.
++ */
++static int xvip_dma_g_parm(struct file *file, void *fh,
++			   struct v4l2_streamparm *a)
++{
++	struct xvip_dma *dma = to_xvip_dma(file_to_v4l2_fh(file)->vdev);
++	u32 fps[XVIP_DMA_MAX_RATES];
++	int nr = xvip_dma_of_u32s(dma, "aosp,frame-rates", fps, ARRAY_SIZE(fps));
++
++	if (nr < 0)
++		return nr;
++	if (!V4L2_TYPE_IS_CAPTURE(a->type) || !fps[0])
++		return -EINVAL;
++	if (!dma->timeperframe.denominator) {
++		dma->timeperframe.numerator = 1;
++		dma->timeperframe.denominator = fps[0];
++	}
++	memset(&a->parm.capture, 0, sizeof(a->parm.capture));
++	a->parm.capture.capability = V4L2_CAP_TIMEPERFRAME;
++	a->parm.capture.timeperframe = dma->timeperframe;
++	return 0;
++}
++
++static int xvip_dma_s_parm(struct file *file, void *fh,
++			   struct v4l2_streamparm *a)
++{
++	struct xvip_dma *dma = to_xvip_dma(file_to_v4l2_fh(file)->vdev);
++	struct v4l2_fract *t = &a->parm.capture.timeperframe;
++	u32 fps[XVIP_DMA_MAX_RATES], want, best = 0;
++	int nr = xvip_dma_of_u32s(dma, "aosp,frame-rates", fps, ARRAY_SIZE(fps));
++	int i;
++
++	if (nr < 0)
++		return nr;
++	if (!V4L2_TYPE_IS_CAPTURE(a->type))
++		return -EINVAL;
++	want = (t->numerator && t->denominator) ?
++	       DIV_ROUND_CLOSEST(t->denominator, t->numerator) : fps[0];
++	for (i = 0; i < nr; i++)
++		if (!best || abs((int)fps[i] - (int)want) < abs((int)best - (int)want))
++			best = fps[i];
++	if (!best)
++		return -EINVAL;
++	dma->timeperframe.numerator = 1;
++	dma->timeperframe.denominator = best;
++	return xvip_dma_g_parm(file, fh, a);
++}
++
++/* see above: formats of the subdevice in front of the DMA for a node with aosp,frame-sizes */
++static int xvip_dma_auto_format(struct xvip_dma *dma)
++{
++	struct v4l2_subdev_format src = {
++		.which = V4L2_SUBDEV_FORMAT_ACTIVE,
++	};
++	struct v4l2_subdev *subdev, *up;
++	unsigned int i;
++	int ret;
++
++	if (!of_property_present(dma->xdev->dev->of_node, "aosp,frame-sizes") ||
++	    !dma->fmtinfo)
++		return 0;
++
++	subdev = xvip_dma_remote_subdev(&dma->pad, &src.pad);
++	if (!subdev)
++		return -EPIPE;
++
++	for (i = 0; i < subdev->entity.num_pads; i++) {
++		struct v4l2_subdev_format in = {
++			.which = V4L2_SUBDEV_FORMAT_ACTIVE,
++		};
++		struct v4l2_subdev_format sink = {
++			.which = V4L2_SUBDEV_FORMAT_ACTIVE,
++			.pad = i,
++		};
++
++		if (!(subdev->entity.pads[i].flags & MEDIA_PAD_FL_SINK))
++			continue;
++		up = xvip_dma_remote_subdev(&subdev->entity.pads[i], &in.pad);
++		if (!up)
++			continue;
++		ret = v4l2_subdev_call(up, pad, get_fmt, NULL, &in);
++		if (ret < 0)
++			return ret;
++		if (!in.format.width || !in.format.height) {
++			dev_info(dma->xdev->dev, "%s: no input signal\n", up->name);
++			return -ENOLINK;
++		}
++		sink.format = in.format;
++		ret = v4l2_subdev_call(subdev, pad, set_fmt, NULL, &sink);
++		if (ret < 0)
++			return ret;
++		dev_dbg(dma->xdev->dev, "%s pad %u: %ux%u code 0x%x\n", subdev->name,
++			i, in.format.width, in.format.height, in.format.code);
++	}
++
++	ret = v4l2_subdev_call(subdev, pad, get_fmt, NULL, &src);
++	if (ret < 0)
++		return ret;
++	src.format.width = dma->r.width;
++	src.format.height = dma->r.height;
++	src.format.code = dma->fmtinfo->code;
++	src.format.field = V4L2_FIELD_NONE;
++	return v4l2_subdev_call(subdev, pad, set_fmt, NULL, &src);
++}
++
++/* -----------------------------------------------------------------------------
+  * Pipeline Stream Management
+  */
+ 
+@@ -566,6 +761,13 @@
+ 	mutex_lock(&dma->xdev->lock);
+ 	pipe = to_xvip_pipeline(&dma->video) ? : &dma->pipe;
+ 
++	/* before the pipeline start: it validates the links, i.e. the pad formats set here */
++	ret = xvip_dma_auto_format(dma);
++	if (ret < 0) {
++		mutex_unlock(&dma->xdev->lock);
++		goto error;
++	}
++
+ 	ret = video_device_pipeline_start(&dma->video, &pipe->pipe);
+ 	mutex_unlock(&dma->xdev->lock);
+ 	if (ret < 0)
+@@ -1064,6 +1266,10 @@
+ 		}
+ 	}
+ 
++	/* the number of memory planes was never set: G_FMT/S_FMT returned 0 (applications size their planes by it) */
++	if (V4L2_TYPE_IS_MULTIPLANAR(dma->format.type))
++		format->fmt.pix_mp.num_planes = info->buffers;
++
+ 	if (fmtinfo)
+ 		*fmtinfo = info;
+ }
+@@ -1239,6 +1445,10 @@
+ 	.vidioc_enum_input	= &xvip_dma_enum_input,
+ 	.vidioc_g_input		= &xvip_dma_get_input,
+ 	.vidioc_s_input		= &xvip_dma_set_input,
++	.vidioc_enum_framesizes		= xvip_dma_enum_framesizes,
++	.vidioc_enum_frameintervals	= xvip_dma_enum_frameintervals,
++	.vidioc_g_parm			= xvip_dma_g_parm,
++	.vidioc_s_parm			= xvip_dma_s_parm,
+ };
+ 
+ /* -----------------------------------------------------------------------------

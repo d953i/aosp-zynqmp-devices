@@ -30,9 +30,10 @@
         </MediaCodec>
     </Encoders>
     <!-- 2026-12-15: VCU decoder (AMD al5d driver + vcu-ctrl-sw, c2.vcu.* components of the same service,
-         vcu_dec/C2VcuDec.cpp). The core decodes up to 4K60 (HEVC level 5.1); 8-bit 4:2:0 only for now. Each frame is
-         copied by the CPU into the output buffer (no zero-copy yet), so the performance points are what that copy
-         allows, not the core's limit. -->
+         vcu_dec/C2VcuDec.cpp). The core decodes up to 4K60 (HEVC level 5.1); 8-bit 4:2:0 only for now. Performance
+         points are what was measured end to end in a player (decode + GPU composition at 1280x720), not the core's
+         limit: H.264 1080p60 60 fps (zero-copy output + debug.sf.treat_170m_as_sRGB, 2026-12-15: all but ~2 % of the
+         frame intervals under 25 ms); HEVC measured only with 30 fps content. -->
     <Decoders>
         <MediaCodec name="c2.vcu.avc.decoder" type="video/avc">
             <Limit name="size" min="64x64" max="4096x2160" />
@@ -41,7 +42,7 @@
             <Limit name="blocks-per-second" range="1-972000" />
             <Limit name="bitrate" range="1-120000000" />
             <Limit name="concurrent-instances" max="4" />
-            <Limit name="performance-point-1920x1080" range="30-30" />
+            <Limit name="performance-point-1920x1080" range="60-60" />
             <Attribute name="hardware-accelerated" />
         </MediaCodec>
         <MediaCodec name="c2.vcu.hevc.decoder" type="video/hevc">

@@ -1,0 +1,105 @@
+--- a/drivers/gpu/drm/xlnx_pl/xlnx_mixer.c
++++ b/drivers/gpu/drm/xlnx_pl/xlnx_mixer.c
+@@ -3352,7 +3352,7 @@
+ 	}
+ }
+ 
+-static u32
++static u32 __maybe_unused
+ xlnx_mix_crtc_select_output_bus_format(struct drm_crtc *crtc,
+ 				       struct drm_crtc_state *crtc_state,
+ 				       const u32 *in_bus_fmts,
+@@ -3375,7 +3375,8 @@
+ 	.mode_set_nofb	= xlnx_mix_crtc_mode_set_nofb,
+ 	.atomic_check	= xlnx_mix_crtc_atomic_check,
+ 	.atomic_begin	= xlnx_mix_crtc_atomic_begin,
+-	.select_output_bus_format = xlnx_mix_crtc_select_output_bus_format,
++	/* ACK: no .select_output_bus_format in drm_crtc_helper_funcs (linux-xlnx DRM core extension) */
++	/* .select_output_bus_format = xlnx_mix_crtc_select_output_bus_format, */
+ };
+ 
+ /**
+--- a/drivers/gpu/drm/xlnx_pl/hdmi20/xilinx_drm_hdmi.c
++++ b/drivers/gpu/drm/xlnx_pl/hdmi20/xilinx_drm_hdmi.c
+@@ -639,9 +639,10 @@
+ 		xhdmi->connector.status = connector_status_connected;
+ 		drm_edid = drm_edid_read_custom(&xhdmi->connector, xlnx_drm_hdmi_get_edid_block, xhdmi);
+ 		drm_edid_connector_update(&xhdmi->connector, drm_edid);
+-		if (!drm_edid) {
++		/* ACK: have_edid when an EDID was read (was inverted), and free it */
++		if (drm_edid) {
+ 			xhdmi->have_edid = 1;
+-			kfree(edid);
++			drm_edid_free(drm_edid);
+ 		}
+ 		/* Check HDMI sink version */
+ 		xst_hdmi20 = XV_HdmiTxSs_DetectHdmi20(HdmiTxSsPtr);
+@@ -853,10 +854,12 @@
+ 							&aud_aux_fifo);
+ 	}
+ 
+-	if (!state || !state->gen_hdr_output_metadata)
++	/* ACK: mainline hdr_output_metadata instead of linux-xlnx's gen_hdr_output_metadata */
++	if (!state || !state->hdr_output_metadata)
+ 		return;
+ 
+-	drm_hdmi_infoframe_set_gen_hdr_metadata(&frame, state);
++	if (drm_hdmi_infoframe_set_hdr_metadata(&frame, state))
++		return;
+ 	/* hdmi_drm_infoframe to v4l2_hdr10_payload */
+ 	DRMInfoFramePtr->eotf = (__u8) frame.eotf;
+ 	DRMInfoFramePtr->metadata_type = (__u8) frame.metadata_type;
+@@ -1084,8 +1087,9 @@
+ 	.atomic_get_property = xlnx_drm_hdmi_get_property,
+ };
+ 
+-static int xlnx_drm_hdmi_connector_mode_valid(struct drm_connector *connector,
+-				    struct drm_display_mode *mode)
++static enum drm_mode_status
++xlnx_drm_hdmi_connector_mode_valid(struct drm_connector *connector,
++				   const struct drm_display_mode *mode)
+ {
+ 	struct xlnx_drm_hdmi *xhdmi = connector_to_hdmi(connector);
+ 	int max_rate = 340 * 1000;
+@@ -1097,8 +1101,9 @@
+ 	 * timing table has vdisplay value of 540 for 1080i usecase.
+ 	 * By this change, doing modetest -M xlnx, will give vdisplay 540 instead of
+ 	 * 1080 */
+-	if(mode->flags & DRM_MODE_FLAG_INTERLACE) {
+-		mode->vdisplay = mode->vdisplay / 2;
++	/* ACK: mode is const in mode_valid; interlaced modes are not offered */
++	if (mode->flags & DRM_MODE_FLAG_INTERLACE) {
++		return MODE_NO_INTERLACE;
+ 		dev_dbg(xhdmi->dev, "For DRM_MODE_FLAG_INTERLACE, divide mode->vdisplay %d\n", mode->vdisplay);
+ 	}
+ 
+@@ -1118,7 +1123,7 @@
+ {
+ 	struct xlnx_drm_hdmi *xhdmi = connector_to_hdmi(connector);
+ 	const struct drm_edid *drm_edid;
+-	struct edid *edid = NULL;
++	const struct edid *edid = NULL;
+ 	int ret;
+ 	bool is_hdmi_sink;
+ 
+@@ -1152,9 +1157,9 @@
+ 		dev_dbg(xhdmi->dev, "EDID shows non HDMI sink is connected, setting stream type to DVI\n");
+ 	}
+ 
+-	drm_connector_update_edid_property(connector, edid);
++	/* ACK: EDID property set by drm_edid_connector_update(); the raw EDID is the drm_edid's */
+ 	ret = drm_edid_connector_add_modes(connector);
+-	kfree(edid);
++	drm_edid_free(drm_edid);
+ 	dev_dbg(xhdmi->dev, "xlnx_drm_hdmi_get_modes() done\n");
+ 	return ret;
+ }
+@@ -2534,7 +2539,7 @@
+ 	}
+ 
+ 	drm_object_attach_property(&connector->base,
+-			connector->dev->mode_config.gen_hdr_output_metadata_property,
++			connector->dev->mode_config.hdr_output_metadata_property,
+ 			0);
+ 
+ 	xlnx_drm_hdmi_create_connector_property(connector);

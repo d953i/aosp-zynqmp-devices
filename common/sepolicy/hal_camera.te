@@ -13,3 +13,15 @@ allow hal_camera_default gpu_device:chr_file { open read write ioctl map getattr
 allow hal_camera_default dri_device:dir { open read search };
 allow cameraserver dri_device:dir { open read write search getattr };
 allow cameraserver gpu_device:chr_file { open read write ioctl map getattr };
+
+# Mesa (gbm_mesa, through gralloc in the external camera HAL: ZCU104 TRD HDMI capture) also looks up its options as
+# plain "mesa.*" (default_prop, never set here; a vendor label for mesa. is refused by the build's namespace check):
+# no audit noise, as for the allocator, composer and mediacodec (8 denials per camera session, 2026-12-16)
+dontaudit hal_camera_default default_prop:file { getattr map open read };
+# ...and on its first load after boot, libdrm's device scan stats every /dev/dri/card* (graphics_device); it opens
+# only the render node (gpu_device, above). Permissive run 2026-12-16: getattr is all it needs.
+allow hal_camera_default graphics_device:chr_file getattr;
+
+# libprocessgroup in cameraserver (task profiles of its binder threads) reads cgroup.subtree_control to see which
+# cgroup v2 controllers are active, as AOSP allows for drmserver, gatekeeperd, credstore, ... (2026-12-16)
+r_dir_file(cameraserver, cgroup_v2)

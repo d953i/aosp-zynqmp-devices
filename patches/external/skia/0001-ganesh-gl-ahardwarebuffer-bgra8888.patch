@@ -1,0 +1,35 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ganesh/gl: AHardwareBuffer BGRA_8888 as GL BGRA8
+
+SurfaceFlinger composes in BGRA_8888 (ro.surface_flinger.default_composition_pixel_format=5) for display planes
+that scan out BGRA only (AMD ZynqMP ZCU104 TRD video mixer, DRM ARGB8888). Skia knew no AHardwareBuffer format 5:
+RenderEngine aborted ("Failed to create a valid texture ... isWriteable:1 format:5"). Map it to GL BGRA8 and
+kBGRA_8888_SkColorType (GLES needs GL_EXT_texture_format_BGRA8888, which Mesa lima has).
+
+---
+diff --git a/src/gpu/android/AHardwareBufferUtils.cpp b/src/gpu/android/AHardwareBufferUtils.cpp
+index 2b91c88..ba74aa4 100644
+--- a/src/gpu/android/AHardwareBufferUtils.cpp
++++ b/src/gpu/android/AHardwareBufferUtils.cpp
+@@ -29,6 +29,8 @@ SkColorType GetSkColorTypeFromBufferFormat(uint32_t bufferFormat) {
+             return kRGB_565_SkColorType;
+         case AHARDWAREBUFFER_FORMAT_R8G8B8_UNORM:
+             return kRGB_888x_SkColorType;
++        case 5:  // AHARDWAREBUFFER_FORMAT_B8G8R8A8_UNORM: BGRA-only display planes (AMD ZynqMP video mixer)
++            return kBGRA_8888_SkColorType;
+         case AHARDWAREBUFFER_FORMAT_R10G10B10A2_UNORM:
+             return kRGBA_1010102_SkColorType;
+ #if __ANDROID_API__ >= 33
+diff --git a/src/gpu/ganesh/gl/AHardwareBufferGL.cpp b/src/gpu/ganesh/gl/AHardwareBufferGL.cpp
+index b826a18..fdf8348 100644
+--- a/src/gpu/ganesh/gl/AHardwareBufferGL.cpp
++++ b/src/gpu/ganesh/gl/AHardwareBufferGL.cpp
+@@ -56,6 +56,8 @@ GrBackendFormat GetGLBackendFormat(GrDirectContext* dContext,
+             return GrBackendFormats::MakeGL(GR_GL_RGB10_A2);
+         case AHARDWAREBUFFER_FORMAT_R8G8B8_UNORM:
+             return GrBackendFormats::MakeGL(GR_GL_RGB8);
++        case 5:  // AHARDWAREBUFFER_FORMAT_B8G8R8A8_UNORM: BGRA-only display planes (AMD ZynqMP video mixer)
++            return GrBackendFormats::MakeGL(GR_GL_BGRA8);
+ #if __ANDROID_API__ >= 33
+         case AHARDWAREBUFFER_FORMAT_R8_UNORM:
+             return GrBackendFormats::MakeGL(GR_GL_R8);

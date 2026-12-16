@@ -19,9 +19,11 @@
             fps (as minimum frame duration) up to the fpsBound value. -->
         <FpsList>
             <!-- width/height must be increasing, fpsBound must be decreasing-->
-            <Limit width="640" height="480" fpsBound="30.0"/>
-            <Limit width="1280" height="720" fpsBound="15.0"/>
-            <Limit width="1920" height="1080" fpsBound="10.0"/>
+            <!-- Was 640x480@30, 1280x720@15, 1920x1080@10 (AOSP sample). Raised 2026-12-16 for the HDMI input of
+                 the ZCU104 TRD (scaled by the VPSS, NV12, 60/30 fps): the HAL streams the lowest rate >= 30. -->
+            <Limit width="640" height="480" fpsBound="60.0"/>
+            <Limit width="1280" height="720" fpsBound="31.0"/>
+            <Limit width="1920" height="1080" fpsBound="30.0"/>
             <!-- image size larger than the last entry will not be supported-->
         </FpsList>
     </Device>

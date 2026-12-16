@@ -6,8 +6,8 @@ subsystem usbmisc
 /dev/sw_sync              0660   root       graphics
 /dev/dri/card0            0660   system     graphics
 /dev/dri/renderD128       0666   system     graphics
-# All V4L2 video nodes (VCU encoder, USB cameras: their numbers depend on probe order) for the camera HAL and the
-# Codec2 service (group camera)
+# All V4L2 video nodes (VCU encoder, USB cameras, Xilinx PL capture DMA of ZCU104_PL=zcu104_trd: their numbers depend on
+# probe order) for the camera HAL and the Codec2 service (group camera)
 #/dev/video0               0660   system     camera
 #/dev/video1               0660   system     camera
 /dev/video*               0660   system     camera

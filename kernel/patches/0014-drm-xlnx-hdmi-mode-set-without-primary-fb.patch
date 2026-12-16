@@ -1,0 +1,31 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] drm: xlnx_pl: hdmi20: mode set without a primary framebuffer
+
+xlnx_drm_hdmi_encoder_atomic_mode_set() took the TX input format from
+encoder->crtc->primary->state->fb. drm_hwcomposer commits the first modeset with the primary plane empty, so fb
+was NULL: Oops in the composer HAL and a kernel panic at ~6.7 s on every boot of the ZCU104 TRD build. Use the
+CRTC state's CRTC and fall back to XRGB8888 (RGB, 8 bpc) without a framebuffer.
+
+---
+--- a/drivers/gpu/drm/xlnx_pl/hdmi20/xilinx_drm_hdmi.c	2026-12-12 11:00:49.818779204 -0500
++++ b/drivers/gpu/drm/xlnx_pl/hdmi20/xilinx_drm_hdmi.c	2026-12-12 11:00:49.818848171 -0500
+@@ -1439,7 +1439,18 @@
+ 	xvphy_mutex_lock(xhdmi->phy[0]);
+ 	drm_mode_debug_printmodeline(mode);
+ 
+-	drm_fourcc = encoder->crtc->primary->state->fb->format->format;
++	/*
++	 * The TX input format follows the primary plane's framebuffer. Android's composer (drm_hwcomposer) commits
++	 * the first modeset with the primary plane still empty (fb NULL), which this dereferenced: kernel panic in
++	 * the composer HAL on every boot (2026-12-12). No framebuffer: RGB 8 bpc, the mixer's output on the ZCU104
++	 * TRD (xlnx,video-format 0). The CRTC from the commit's CRTC state, not the legacy encoder->crtc.
++	 */
++	{
++		struct drm_plane_state *primary_state = crtc_state->crtc->primary->state;
++
++		drm_fourcc = primary_state && primary_state->fb ?
++			     primary_state->fb->format->format : DRM_FORMAT_XRGB8888;
++	}
+ 	xhdmi->xvidc_colorfmt = hdmitx_find_media_bus(xhdmi, drm_fourcc);
+ 	dev_dbg(xhdmi->dev,"xvidc_colorfmt = %d\n", xhdmi->xvidc_colorfmt);
+ 	dev_dbg(xhdmi->dev,"xvidc_colordepth = %d\n", xhdmi->xvidc_colordepth);

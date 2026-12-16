@@ -13,5 +13,10 @@ loads it at power-on) and takes only psu_init from the XSA; without a file here 
 build). For loading the design over JTAG without Android: the Vivado Hardware Manager or xsdb
 (`connect; targets -set -filter {name =~ "PL"}; fpga zcu104_vcu.bit`).
 
+No bitstream here for `zcu104_trd` (AMD's VCU HDMI ROI TRD): AMD's design may not be redistributed. You download
+it from AMD and put its XSA (`pl/prebuild/zcu104_ROI_HDMI.xsa` of `rdf0428-zcu104-vcu-hdmi-roi-2020-2.zip`) into
+`bootfw/xsa/`; `a17_5_bootfw_zcu104.sh` takes the bitstream from that XSA (README.md, "PL design zcu104_trd"). The
+zip's `image/bootfiles/system.bit` is a different build (with AMD's DPU): do not copy it here as `zcu104_trd.bit`.
+
 A bitstream and the device tree go together: an Android image built for `zcu104_vcu` needs this design in the PL
 (its device tree has the PL nodes, which hang the bus without it), and a CPU-only image must not load it.

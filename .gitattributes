@@ -10,6 +10,7 @@
 *.wav binary
 *.png binary
 *.jpg binary
+*.gif binary
 *.xsa binary
 *.bit binary
 *.apk binary

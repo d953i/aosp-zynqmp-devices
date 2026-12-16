@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright (C) 2026 Dmitriy Ivashin
+     SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
+     HDMI Input may use the camera (the HDMI receiver) without asking. -->
+<exceptions>
+    <exception package="com.amd.hdmiinput">
+        <permission name="android.permission.CAMERA" fixed="false" />
+    </exception>
+</exceptions>

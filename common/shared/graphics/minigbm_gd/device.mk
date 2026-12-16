@@ -20,9 +20,9 @@ ifeq ($(TARGET_AMD_GPU),swangle)
 PRODUCT_VENDOR_PROPERTIES += vendor.gralloc.minigbm.backend=dmaheaps
 else
 PRODUCT_VENDOR_PROPERTIES += vendor.gralloc.minigbm.backend=gbm_mesa
-# gbm_mesa allocates on this KMS card even when a PL display controller is a second KMS card that may probe first
-# (patches/vendor/amd/external/minigbm/0001). A list in order of preference: the PL display compositor when the PL
-# design has one (ZCU104_PL=zcu104_vcu, its DRM
+# gbm_mesa allocates on this KMS card even when a PL display controller (the TRD's video mixer, ZCU104_PL=zcu104_trd)
+# is a second KMS card that may probe first (patches/vendor/amd/external/minigbm/0001). A list in order of
+# preference: the PL display compositor when the PL design has one (ZCU104_PL=zcu104_vcu, its DRM
 # device "pl-compositor", the DPSUB then has none), else the DPSUB. The same image runs with and without the PL.
 PRODUCT_VENDOR_PROPERTIES += vendor.gralloc.minigbm.kms_driver=pl-compositor,zynqmp-dpsub
 endif

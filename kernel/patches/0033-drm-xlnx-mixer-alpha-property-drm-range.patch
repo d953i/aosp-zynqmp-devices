@@ -1,0 +1,85 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] drm: xlnx: mixer: alpha plane property in the DRM range
+
+The mixer's "alpha" plane property took the layer register range 0..256. DRM's alpha property (and
+drm_hwcomposer, which sets alpha * UINT16_MAX) uses 0..0xffff, so every Android commit on the AMD ZynqMP ZCU104
+TRD HDMI output failed with -EINVAL and the monitor showed only the mixer background. Expose 0..0xffff (default
+opaque) and scale it to the register.
+
+---
+--- a/drivers/gpu/drm/xlnx_pl/xlnx_mixer.c	2026-12-16 10:17:00.678493339 -0500
++++ b/drivers/gpu/drm/xlnx_pl/xlnx_mixer.c	2026-12-16 10:17:00.678997446 -0500
+@@ -187,6 +187,12 @@
+ #define XVMIX_MAX_BPC			16
+ #define XVMIX_ALPHA_MIN			0
+ #define XVMIX_ALPHA_MAX			256
++/*
++ * The "alpha" plane property uses the DRM range (0..0xffff, opaque 0xffff, as drm_plane_create_alpha_property()):
++ * drm_hwcomposer sets alpha * UINT16_MAX, which the hardware range 0..256 rejected with -EINVAL on every
++ * commit (ZCU104 TRD HDMI, 2026-12-16). Scaled to the layer alpha register here.
++ */
++#define XVMIX_ALPHA_PROP_MAX		0xffff
+ #define XVMIX_LAYER_WIDTH_MIN		64
+ #define XVMIX_LAYER_HEIGHT_MIN		64
+ #define XVMIX_LOGO_LAYER_WIDTH_MIN	32
+@@ -1339,7 +1345,7 @@
+ 					   XVMIX_SCALE_FACTOR_1X);
+ 	if (plane->mixer_layer->hw_config.can_alpha)
+ 		drm_object_attach_property(base, mixer->alpha_prop,
+-					   XVMIX_ALPHA_MAX);
++					   XVMIX_ALPHA_PROP_MAX);
+ 	if (mixer->mixer_hw.csc_enabled) {
+ 		u32 supported_encodings = BIT(DRM_COLOR_YCBCR_BT601) |
+ 					  BIT(DRM_COLOR_YCBCR_BT709) |
+@@ -1722,7 +1728,7 @@
+ /**
+  * xlnx_mix_disp_set_layer_alpha - Change the transparency of an entire plane
+  * @plane: Video layer affected by new alpha setting
+- * @val: Value of transparency setting (0-255) with 255 being opaque
++ * @val: Value of transparency setting (0-0xffff, DRM alpha property range) with 0xffff being opaque
+  *  0 being fully transparent
+  *
+  * Return:
+@@ -1736,11 +1742,12 @@
+ 
+ 	if (!layer || !layer->hw_config.can_alpha)
+ 		return -ENODEV;
+-	if (val > XVMIX_ALPHA_MAX) {
++	if (val > XVMIX_ALPHA_PROP_MAX) {
+ 		DRM_ERROR("Mixer layer alpha dts value illegal.\n");
+ 		return -EINVAL;
+ 	}
+-	return xlnx_mix_set_layer_alpha(mixer_hw, layer->id, val);
++	return xlnx_mix_set_layer_alpha(mixer_hw, layer->id,
++					DIV_ROUND_CLOSEST_ULL(val * XVMIX_ALPHA_MAX, XVMIX_ALPHA_PROP_MAX));
+ }
+ 
+ /**
+@@ -1834,7 +1841,7 @@
+ 		xlnx_mix_disp_layer_disable(plane);
+ 		/* restore to default property values */
+ 		if (mixer->alpha_prop)
+-			xlnx_mix_disp_set_layer_alpha(plane, XVMIX_ALPHA_MAX);
++			xlnx_mix_disp_set_layer_alpha(plane, XVMIX_ALPHA_PROP_MAX);
+ 		if (mixer->scale_prop)
+ 			xlnx_mix_set_layer_scale(plane, XVMIX_SCALE_FACTOR_1X);
+ 	}
+@@ -1901,7 +1908,8 @@
+ 	u32 layer_id = plane->mixer_layer->id;
+ 
+ 	if (property == mixer->alpha_prop)
+-		*val = mixer_hw->layer_data[layer_id].layer_regs.alpha;
++		*val = DIV_ROUND_CLOSEST(mixer_hw->layer_data[layer_id].layer_regs.alpha *
++					 XVMIX_ALPHA_PROP_MAX, XVMIX_ALPHA_MAX);
+ 	else if (property == mixer->scale_prop)
+ 		*val = mixer_hw->layer_data[layer_id].layer_regs.scale_fact;
+ 	else
+@@ -3141,7 +3149,7 @@
+ 						      XVMIX_SCALE_FACTOR_4X);
+ 	mixer->alpha_prop = drm_property_create_range(mixer->drm, 0, "alpha",
+ 						      XVMIX_ALPHA_MIN,
+-						      XVMIX_ALPHA_MAX);
++						      XVMIX_ALPHA_PROP_MAX);
+ }
+ 
+ static int xlnx_mix_plane_create(struct device *dev, struct xlnx_mix *mixer)

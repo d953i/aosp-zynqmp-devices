@@ -35,3 +35,7 @@ google-services.json
 
 # Android Profiling
 *.hprof
+
+# AMD's ZCU104 VCU HDMI ROI TRD (ZCU104_PL=zcu104_trd): everyone downloads it from AMD, it may not be redistributed
+/bootfw/xsa/zcu104_ROI_HDMI.xsa
+/bitstreams/zcu104_trd.bit

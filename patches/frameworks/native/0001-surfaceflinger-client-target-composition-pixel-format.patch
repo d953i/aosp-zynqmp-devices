@@ -1,0 +1,56 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] surfaceflinger: client target of physical displays in the composition pixel format
+
+processDisplayAdded() and RenderSurface::initialize() gave every physical display an RGBA_8888 client target,
+whatever ro.surface_flinger.default_composition_pixel_format says (RenderEngine already uses it). The AMD ZynqMP
+ZCU104 HDMI TRD scans out through a video mixer whose primary layer is ARGB8888 (DRM AR24) only: no plane
+took the RGBA_8888 (AB24) client target, drm_hwcomposer failed every frame ("Failed to create
+AtomicCommitArgs") and the HDMI monitor showed the mixer background. Use the property: unset, it is still
+RGBA_8888; BGRA_8888 (5) for such planes (needs external/skia 0001).
+
+---
+diff --git a/services/surfaceflinger/CompositionEngine/src/RenderSurface.cpp b/services/surfaceflinger/CompositionEngine/src/RenderSurface.cpp
+index 196782d..5d3af2e 100644
+--- a/services/surfaceflinger/CompositionEngine/src/RenderSurface.cpp
++++ b/services/surfaceflinger/CompositionEngine/src/RenderSurface.cpp
+@@ -16,6 +16,7 @@
+ 
+ #define ATRACE_TAG ATRACE_TAG_GRAPHICS
+ 
++#include <android-base/properties.h>
+ #include <android-base/stringprintf.h>
+ #include <android/native_window.h>
+ #include <common/trace.h>
+@@ -83,8 +84,14 @@ void RenderSurface::initialize() {
+ 
+     int status = native_window_api_connect(window, NATIVE_WINDOW_API_EGL);
+     ALOGE_IF(status != NO_ERROR, "Unable to connect BQ producer: %d", status);
+-    status = native_window_set_buffers_format(window, HAL_PIXEL_FORMAT_RGBA_8888);
+-    ALOGE_IF(status != NO_ERROR, "Unable to set BQ format to RGBA888: %d", status);
++    // The client target in SurfaceFlinger's composition format (RGBA_8888 unless
++    // ro.surface_flinger.default_composition_pixel_format says otherwise): display planes that scan
++    // out BGRA only (AMD ZynqMP video mixer layer, DRM ARGB8888) take BGRA_8888.
++    const int format =
++            android::base::GetIntProperty("ro.surface_flinger.default_composition_pixel_format",
++                                          static_cast<int>(HAL_PIXEL_FORMAT_RGBA_8888));
++    status = native_window_set_buffers_format(window, format);
++    ALOGE_IF(status != NO_ERROR, "Unable to set BQ format to %d: %d", format, status);
+     status = native_window_set_usage(window, DEFAULT_USAGE);
+     ALOGE_IF(status != NO_ERROR, "Unable to set BQ usage bits for GPU rendering: %d", status);
+ }
+diff --git a/services/surfaceflinger/SurfaceFlinger.cpp b/services/surfaceflinger/SurfaceFlinger.cpp
+index 9ca23b8..6dbacfc 100644
+--- a/services/surfaceflinger/SurfaceFlinger.cpp
++++ b/services/surfaceflinger/SurfaceFlinger.cpp
+@@ -4911,7 +4911,10 @@ void SurfaceFlinger::processDisplayAdded(const wp<IBinder>& displayToken,
+     ui::PixelFormat pixelFormat = static_cast<ui::PixelFormat>(PIXEL_FORMAT_UNKNOWN);
+     if (state.isPhysical()) {
+         resolution = state.getPhysical().activeMode->getResolution();
+-        pixelFormat = static_cast<ui::PixelFormat>(PIXEL_FORMAT_RGBA_8888);
++        // The client target of a physical display in the composition format (property
++        // ro.surface_flinger.default_composition_pixel_format, RGBA_8888 by default), not always RGBA_8888:
++        // display planes that scan out BGRA only (AMD ZynqMP video mixer layer, DRM ARGB8888) need BGRA_8888.
++        pixelFormat = defaultCompositionPixelFormat;
+     } else if (state.isVirtual() && state.getVirtual().surface != nullptr) {
+         const sp<Surface>& surface = state.getVirtual().surface;
+         int status = surface->query(NATIVE_WINDOW_WIDTH, &resolution.width);

@@ -15,6 +15,13 @@ allow {
   # V4L2 Codec2 service (VCU encoder): bufferpool2 FMQ "memfd:MessageQueue", ftruncate needs write (2026-12-11
   # screenrecord: "Failed to fetch linear block (error: 19)" = C2_NO_INIT after the FMQ failed)
   mediacodec
+  # 2026-12-16 external camera HAL (HDMI input of the TRD): its request/result FMQs "memfd:MessageQueue", which
+  # cameraserver maps (ftruncate denied: "invalid request fmq", camera open -38)
+  hal_camera_default
+  cameraserver
+  # 2026-12-16 MediaRecorder (HdmiInput record): mediaserver is the client of the VCU encoder and maps its output
+  # bufferpool FMQ ("Failed to send buffer with BufferPool. Error: 4", avc mediaserver read write tmpfs)
+  mediaserver
 } tmpfs:file { getattr map read write };
 # 2026-12-15: + mediacodec. A decoder's input buffers come from the client's bufferpool2, so the vendor Codec2 service
 # maps the client's FMQ memfd (the encoder's input is a surface, it never needed this): MediaCodec queueInputBuffer
@@ -38,6 +45,11 @@ typeattribute mediaextractor_tmpfs mlstrustedobject;
 allow { mediaswcodec mediacodec } mediaserver_tmpfs:file { getattr map read write };
 allow { appdomain -isolated_app_all } mediaserver_tmpfs:file { getattr map read write };
 typeattribute mediaserver_tmpfs mlstrustedobject;
+# Camera2 clients map cameraserver's capture-result metadata FMQ ("memfd:MessageQueue", cameraserver_tmpfs); without
+# it the camera device never comes up in the app (2026-12-16 HdmiInput, platform_app read write denied). Apps run
+# with MLS categories: mlstrustedobject, as above.
+allow { appdomain -isolated_app_all } cameraserver_tmpfs:file { getattr map read write };
+typeattribute cameraserver_tmpfs mlstrustedobject;
 
 # The power HAL (ADPF hint-session channels) and audio HAL hand their FMQ memfds to apps. Apps run with MLS
 # categories (s0:cN,cM), so writing an s0 object needs an mlstrustedobject type: give the HALs their own memfd types

@@ -1,0 +1,78 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] drm: xlnx_pl: hdmi20: rx: no bridge overflow interrupts while idle
+
+With a source connected and no capture running, the HDMI RX video bridge overflows continuously (nothing
+downstream takes the video) and its PIO event fired ~16500 interrupts a second on the AMD ZynqMP ZCU104 TRD,
+half a CPU in the RX interrupt thread. Mask the bridge overflow event while the receiver's V4L2 subdevice is
+not streaming: the (so far empty) overflow callback masks it when it fires idle, s_stream(1) clears and
+unmasks it.
+
+---
+--- a/drivers/gpu/drm/xlnx_pl/hdmi20/xilinx-hdmirx.c	2026-12-16 11:37:51.901536813 -0500
++++ b/drivers/gpu/drm/xlnx_pl/hdmi20/xilinx-hdmirx.c	2026-12-16 11:37:51.903803189 -0500
+@@ -86,6 +86,8 @@
+ 	struct delayed_work delayed_work_hdcp_poll;
+ 
+ 	bool teardown;
++	/* a V4L2 capture streams from this receiver (s_stream): bridge overflow is an error then */
++	bool streaming;
+ 	struct phy *phy[HDMI_MAX_LANES];
+ 
+ 	/* mutex to prevent concurrent access to this structure */
+@@ -205,11 +207,43 @@
+  * V4L2 Subdevice Video Operations
+  */
+ 
++/*
++ * The video bridge overflows on every line while nothing downstream takes the video (VPSS and frame buffer
++ * write idle between captures). Its PIO event is rising-edge only, but the level keeps toggling, so an idle
++ * receiver with a source connected raised ~16500 interrupts a second (AMD ZynqMP ZCU104 TRD, 2026-12-16;
++ * ~260 a second while a capture runs). Mask the event while no capture streams: the overflow callback
++ * masks it when it fires idle (once after each core reset, which enables it again), s_stream(1) clears and
++ * unmasks it.
++ */
++static void xhdmi_brdg_overflow_event(struct xhdmi_device *xhdmi, bool enable)
++{
++	XV_HdmiRx *rx = xhdmi->xv_hdmirxss.HdmiRxPtr;
++	/* the rising edge events XV_HdmiRx_CfgInitialize() enables (the only writer of this register) */
++	u32 re = XV_HDMIRX_PIO_IN_DET_MASK | XV_HDMIRX_PIO_IN_LNK_RDY_MASK | XV_HDMIRX_PIO_IN_VID_RDY_MASK |
++		 XV_HDMIRX_PIO_IN_MODE_MASK | XV_HDMIRX_PIO_IN_SCDC_SCRAMBLER_ENABLE_MASK |
++		 XV_HDMIRX_PIO_IN_SCDC_TMDS_CLOCK_RATIO_MASK;
++
++	if (enable) {
++		/* drop the overflow that idle time left pending */
++		XV_HdmiRx_WriteReg(rx->Config.BaseAddress, XV_HDMIRX_PIO_IN_EVT_OFFSET,
++				   XV_HDMIRX_PIO_IN_BRDG_OVERFLOW_MASK);
++		re |= XV_HDMIRX_PIO_IN_BRDG_OVERFLOW_MASK;
++	} else {
++		re &= ~XV_HDMIRX_PIO_IN_BRDG_OVERFLOW_MASK;
++	}
++	XV_HdmiRx_WriteReg(rx->Config.BaseAddress, XV_HDMIRX_PIO_IN_EVT_RE_OFFSET, re);
++}
++
+ static int xhdmi_s_stream(struct v4l2_subdev *subdev, int enable)
+ {
+ 	struct xhdmi_device *xhdmi = to_xhdmi(subdev);
+ 	/* HDMI does not need to be enabled when we start streaming */
+ 	dev_dbg(xhdmi->dev, "xhdmi_s_stream enable = %d\n", enable);
++	hdmi_mutex_lock(&xhdmi->xhdmi_mutex);
++	xhdmi->streaming = enable;
++	if (enable)
++		xhdmi_brdg_overflow_event(xhdmi, true);
++	hdmi_mutex_unlock(&xhdmi->xhdmi_mutex);
+ 	return 0;
+ }
+ 
+@@ -1251,7 +1285,11 @@
+ 
+ static void RxBrdgOverflowCallback(void *CallbackRef)
+ {
+-	//dev_dbg(xhdmi->dev,"RxBrdgOverflowCallback()\n");
++	struct xhdmi_device *xhdmi = (struct xhdmi_device *)CallbackRef;
++
++	/* called from the IRQ thread with xhdmi_mutex held */
++	if (!xhdmi->streaming)
++		xhdmi_brdg_overflow_event(xhdmi, false);
+ }
+ 
+ static void RxAudCallback(void *CallbackRef)
