@@ -62,17 +62,6 @@ decode them (CPU only); details in [PL design `zcu104_vcu`](#pl-design-zcu104_vc
 | **Boot** | AMD `xilinx_v2026.2` FSBL, PMU firmware, TF-A, U-Boot with Android A/B slots and fastboot over Ethernet |
 | **Storage** | microSD card or M.2 SATA SSD for Android (BOOT.BIN always on the SD card); metadata encryption + FBE v2 |
 
-### Clocks
-
-| Domain | Clock |
-|---|---|
-| APU, 4x Cortex-A53 | 1333 MHz |
-| GPU, Mali-400 MP2 | 600 MHz |
-| PS DDR4 (SODIMM) | DDR4-2400 |
-| PL logic: compositor, RGBA->NV12, VCU AXI ports | 333 MHz (the PS-PL / VCU AXI limit) |
-| VCU register bus (AXI-Lite) | 100 MHz, own clock domain with clock-domain crossing to the 333 MHz bus |
-| DisplayPort pixel clock | up to 300 MHz |
-
 ### Hardware support
 
 | Hardware | Android |
