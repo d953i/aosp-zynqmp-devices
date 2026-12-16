@@ -82,6 +82,7 @@ decode them (CPU only); details in [PL design `zcu104_vcu`](#pl-design-zcu104_vc
 | | |
 |---|---|
 | **Board** | AMD/Xilinx ZCU104, XCZU7EV-2-FFVC1156: 4x Cortex-A53, 2x Cortex-R5F, Mali-400 MP2, VCU, 504K logic cells |
+| **Memory** | PS: 2 GB DDR4-2400, 64-bit (4x Micron 4 Gb x16, soldered down), every configuration |
 | **Android** | AOSP 17 QPR2 (`android17-qpr2-release`), 64-bit only, target level 202604, API 37 |
 | **Kernel** | ACK android17-6.18 (`gki_defconfig` + Android base config + a ZynqMP fragment), one Image, drivers built in |
 | **Boot** | AMD `xilinx_v2026.2` FSBL, PMU firmware, TF-A, U-Boot with Android A/B slots and fastboot over Ethernet |
