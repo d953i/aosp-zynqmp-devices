@@ -18,7 +18,7 @@
 # out_amd_<target>/a17_bootfw.log.
 # Usage: device/amd/scripts/a17_5_bootfw_zcu104.sh [target, default zcu104]
 #        (env: AOSP, default the tree this script is in; XSA overrides ZCU104_PL_XSA; ToolsPath, default
-#        /tools/2025.2/Vivado)
+#        /tools/2025.2/Vitis: its toolchains and bootgen, Vivado is not needed)
 # PL design (zcu104_pl.conf, ZCU104_PL; the environment overrides it): ZCU104_PL=zcu104_vcu takes psu_init from the
 # XSA and the bitstream from bitstreams/zcu104_vcu.bit (else the XSA's; ZCU104_PL_BIT=<file>: another one), and the
 # FSBL loads the PL; empty = only its psu_init, no bitstream (PS only). ZCU104_PL=zcu104_trd: AMD's TRD XSA (which
@@ -55,7 +55,7 @@ EOF
 fi
 XSA=$(readlink -f $XSA)
 [ -f "$XSA" ] || { echo "no XSA $XSA"; exit 1; }
-ToolsPath=${ToolsPath:-/tools/2025.2/Vivado}
+ToolsPath=${ToolsPath:-/tools/2025.2/Vitis}
 AOSP=${AOSP:-$(cd $TOP/../..; pwd)}
 BL=$AOSP/vendor/amd/bootloader
 T=$AOSP/out_amd_$TARGET
