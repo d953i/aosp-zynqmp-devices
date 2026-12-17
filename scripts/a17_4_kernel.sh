@@ -75,13 +75,22 @@ BASE=$AOSP/kernel/configs/c/android-6.18/android-base.config
   $MK gki_defconfig || exit 1
   $KSRC/scripts/kconfig/merge_config.sh -m -O $OUT $OUT/.config $BASE $FRAGS || exit 1
   $MK olddefconfig || exit 1
+  # gki_defconfig compresses the debug info with zstd; gendwarfksyms (MODVERSIONS) reads it through the host's libdw,
+  # and elfutils reads zstd sections only from 0.189 (Ubuntu 24.04: 0.190; 22.04: 0.186 -> "dwarf_get_units failed:
+  # no debugging information?" on rust/core.o, 2026-12-16): zlib on such hosts (debug sections of vmlinux only)
+  LIBELF=$(pkg-config --modversion libelf 2>/dev/null)
+  if [ -n "$LIBELF" ] && [ "$(printf '%s\n' 0.189 $LIBELF | sort -V | head -1)" != 0.189 ]; then
+    echo "host libelf $LIBELF < 0.189 (no zstd): kernel debug info compressed with zlib"
+    $KSRC/scripts/config --file $OUT/.config -d DEBUG_INFO_COMPRESSED_ZSTD -e DEBUG_INFO_COMPRESSED_ZLIB
+    $MK olddefconfig || exit 1
+  fi
   # fragment options that did not survive (missing symbol or unmet dependency): reported, and fatal for our own
   # fragment (names can have lower case, e.g. I2C_MUX_PCA954x). RUST must: without a working rustc/bindgen Kconfig
   # drops it silently and ashmem with it
   for f in $BASE $FRAGS; do
     grep -E '^CONFIG_[A-Za-z0-9_]+=' $f | while read l; do grep -qx "$l" $OUT/.config || echo "not set: $l ($(basename $f))"; done
   done | tee $OUT/a17_config_dropped.txt
-  ! grep -q "(zynqmp_android.config)" $OUT/a17_config_dropped.txt ||
+  ! grep -qE "\((zynqmp_android|zynqmp_trd).config\)" $OUT/a17_config_dropped.txt ||
       { echo "zynqmp_android.config options dropped by Kconfig (add their dependencies)"; echo KERNEL_RC=1; exit 1; }
   grep -qx 'CONFIG_RUST=y' $OUT/.config && grep -qx 'CONFIG_ASHMEM=y' $OUT/.config ||
       { echo "CONFIG_RUST/ASHMEM off: rustc/bindgen not usable ($MK rustavailable)"; $MK rustavailable; echo KERNEL_RC=1; exit 1; }

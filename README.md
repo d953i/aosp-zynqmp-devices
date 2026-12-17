@@ -203,8 +203,9 @@ Android's boot animation and lock screen stay on DisplayPort.
 **Build host**
 - Ubuntu 24.04 (x86-64), 16+ cores, 32 GB+ RAM (64 GB better), ~350 GB free disk (sources ~120 GB, build ~110 GB,
   SD package and logs).
-- AMD Vivado/Vitis 2025.2 installed at `/tools/2025.2` (the boot firmware needs its MicroBlaze/Arm toolchains and
-  bootgen; another path: `ToolsPath=/path/to/2025.2/Vivado`). Vivado itself is only needed to rebuild the PL design.
+- AMD Vitis 2025.2 installed at `/tools/2025.2` (the boot firmware needs its MicroBlaze/Arm toolchains and
+  bootgen; another path: `ToolsPath=/path/to/2025.2/Vitis`). Vitis Embedded Development is enough; Vivado is only
+  needed to rebuild the PL design.
 - sudo rights (the host setup installs packages).
 
 **Board**
@@ -260,7 +261,7 @@ Each step prints its progress, keeps a log in `out_amd_zcu104/` and stops with a
 
 Options (environment variables, e.g. `JOBS=8 ./a17_6_build.sh zcu104`):
 - `JOBS=<n>`: parallel jobs (kernel default 4, AOSP build default all cores).
-- `ToolsPath=<Vivado 2025.2 folder>` for `a17_5`.
+- `ToolsPath=<Vitis 2025.2 folder>` for `a17_5` (default `/tools/2025.2/Vitis`).
 - `CHROME_APK=<path>` for `a17_3`: Google Chrome preinstalled in the image, from an arm64 standalone APK you
   downloaded yourself (`common/shared/apps/google_chrome/README.md` says which one and how to check it).
 - Configuration ([Supported Board/Configuration](#supported-boardconfiguration)): `ZCU104_PL` in `zcu104_pl.conf` in this
