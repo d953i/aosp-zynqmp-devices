@@ -9,7 +9,8 @@
 # RUSTC_VERSION (+ library sources), bindgen and pahole from vendor/amd/kernel_prebuilts (Google's kernel manifest); plain
 # `make LLVM=1` with RUSTC/BINDGEN/RUST_LIB_SRC instead of Kleaf/Bazel. Rust is needed: ashmem, binder etc.
 # Build output in out_amd_<target>/kernel; installs the files that go into the images:
-#   vendor/amd/zcu104/kernel/Image (+ Image.lz4) + dtb/generic/zynqmp-zcu104-revC.dtb + pl.mk
+#   zcu104*: vendor/amd/zcu104/kernel/Image (+ Image.lz4) + dtb/generic/zynqmp-zcu104-revC.dtb + pl.mk
+#   kv260*:  vendor/amd/kv260/kernel/Image (+ Image.lz4) + dtb/<both KV260 SOM + carrier DTBs, see below>
 # Our kernel changes: device/amd/kernel/files/<tree path> = files added to the kernel, device/amd/kernel/patches/*.patch
 # = changes to kernel files; the tree is reset to its manifest revision and they are applied again on every run.
 # Output on the terminal and in out_amd_<target>/a17_kernel.log (last line KERNEL_RC=<rc>; exit status 0 = success).
@@ -20,7 +21,7 @@ SRC=$(cd $(dirname $0); pwd)
 TOP=$(cd $SRC/..; pwd)
 TARGET=${1:-zcu104}
 AOSP=${AOSP:-$(cd $TOP/../..; pwd)}
-case $TARGET in zcu104*) BOARD=zcu104 ;; *) echo "unknown target $TARGET"; exit 1 ;; esac
+case $TARGET in kv260*) BOARD=kv260 ;; zcu104*) BOARD=zcu104 ;; *) echo "unknown target $TARGET"; exit 1 ;; esac
 # ZCU104 PL design (zcu104_pl.conf; the environment overrides it): picks the installed device tree
 [ -n "${ZCU104_PL+set}" ] || . $SRC/zcu104_pl.conf
 case "$ZCU104_PL" in ""|zcu104_vcu|zcu104_trd) ;; *) echo "ZCU104_PL=$ZCU104_PL: empty, zcu104_vcu or zcu104_trd"; exit 1 ;; esac
@@ -106,19 +107,26 @@ BASE=$AOSP/kernel/configs/c/android-6.18/android-base.config
   [ "$(xxd -l 4 -p $OUT/arch/arm64/boot/Image.lz4f)" = 04224d18 ] || { echo "Image.lz4f is not LZ4 frame format"; echo KERNEL_RC=1; exit 1; }
   cp -f $OUT/arch/arm64/boot/Image $K/
   cp -f $OUT/arch/arm64/boot/Image.lz4f $K/Image.lz4
-  # the dtb of the PL design under the usual name
-  mkdir -p $K/dtb/generic
-  case "$ZCU104_PL" in
-    # zcu104_vcu design (stock ZCU104: VCU + rgba2nv12 + 8-plane compositor, no PL pins; patch 0025)
-    zcu104_vcu) D=zynqmp-zcu104-revC-vcu.dtb ;;
-    # AMD's VCU HDMI ROI TRD (VCU, HDMI TX/RX, video pipeline; kernel/files, patch 0012)
-    zcu104_trd) D=zynqmp-zcu104-revC-trd.dtb ;;
-    *)          D=zynqmp-zcu104-revC.dtb ;;
+  case $BOARD in
+    # ZCU104: the dtb of the PL design under the usual name
+    zcu104) mkdir -p $K/dtb/generic
+            case "$ZCU104_PL" in
+              # zcu104_vcu design (stock ZCU104: VCU + rgba2nv12 + 8-plane compositor, no PL pins; patch 0025)
+              zcu104_vcu) D=zynqmp-zcu104-revC-vcu.dtb ;;
+              # AMD's VCU HDMI ROI TRD (VCU, HDMI TX/RX, video pipeline; kernel/files, patch 0012)
+              zcu104_trd) D=zynqmp-zcu104-revC-trd.dtb ;;
+              *)          D=zynqmp-zcu104-revC.dtb ;;
+            esac
+            echo "ZCU104_PL=$ZCU104_PL: device tree $D"
+            cp -f $OUT/arch/arm64/boot/dts/xilinx/$D $K/dtb/generic/zynqmp-zcu104-revC.dtb
+            # the same switch for the Android build (device/amd/zcu104: Codec2 V4L2 service with the VCU, HDMI input app)
+            echo "AMD_ZCU104_PL := $ZCU104_PL" > $K/pl.mk ;;
+    # KV260 (CPU only): both SOMs; vendor_boot's dtb area gets them in name order, 0 = production SOM (sm, eMMC),
+    # 1 = starter-kit SOM (smk); the QSPI U-Boot picks one from the SOM EEPROM (bootfw/kv260/uboot_android.config)
+    kv260)  rm -rf $K/dtb; mkdir -p $K/dtb
+            cp -f $OUT/arch/arm64/boot/dts/xilinx/zynqmp-sm-k26-revA-sck-kv-g-revB.dtb \
+                  $OUT/arch/arm64/boot/dts/xilinx/zynqmp-smk-k26-revA-sck-kv-g-revB.dtb $K/dtb/ ;;
   esac
-  echo "ZCU104_PL=$ZCU104_PL: device tree $D"
-  cp -f $OUT/arch/arm64/boot/dts/xilinx/$D $K/dtb/generic/zynqmp-zcu104-revC.dtb
-  # the same switch for the Android build (device/amd/zcu104: Codec2 V4L2 service with the VCU, HDMI input app)
-  echo "AMD_ZCU104_PL := $ZCU104_PL" > $K/pl.mk
   ls -la $OUT/arch/arm64/boot/Image $OUT/arch/arm64/boot/Image.lz4f
   echo "== done $(date)"
   echo KERNEL_RC=0

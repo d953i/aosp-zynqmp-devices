@@ -10,10 +10,17 @@ sw_sync fence (/dev/sw_sync, kernel patch) that the thread signals once the fram
 present/release fence semantics, at most 2 frames queued. Mode, power, writeback and HDCP commits drain the
 queue and stay synchronous; atomic test and real commits are serialized (one mutex in DrmAtomicCommitSink).
 
+Every plane of a queued frame gets an explicit in-fence, an already signalled sw_sync point when the layer has
+no acquire fence. Without one the kernel uses the buffer's implicit write fence, and as the commit runs after
+present returned, a client may already be rendering into that buffer again (its release fence is the next
+frame's present fence): commit, render and next present then wait on each other (2026-12-17: freeze after a DP
+hot-plug, lima job behind the next present fence, drm_hwcomposer exit after 30 s of EBUSY).
+
 ---
+
 --- a/Android.bp
 +++ b/Android.bp
-@@ -137,6 +137,7 @@
+@@ -137,6 +137,7 @@ filegroup {
          "early_animation/EarlyBootAnimation.cpp",
  
          "hwc/HwcBufferCache.cpp",
@@ -41,7 +48,7 @@ queue and stay synchronous; atomic test and real commits are serialized (one mut
  CommitStatus CommitFrame(
      const std::vector<std::pair<AtomicStateManager *, AtomicCommitArgs>> &args,
      bool test_only,
-@@ -213,6 +217,7 @@
+@@ -213,6 +217,7 @@ CommitStatus DrmAtomicCommitSink::TestAtomicCommit(
      const {
    std::vector<std::pair<AtomicStateManager *, AtomicCommitResult>>
        unused_result;
@@ -49,7 +56,7 @@ queue and stay synchronous; atomic test and real commits are serialized (one mut
    return CommitFrame(args, /*test_only =*/true, unused_result);
  }
  
-@@ -221,6 +226,7 @@
+@@ -221,6 +226,7 @@ DrmAtomicCommitSink::ExecuteAtomicCommit(
      const std::vector<std::pair<AtomicStateManager *, AtomicCommitArgs>>
          &args) {
    std::vector<std::pair<AtomicStateManager *, AtomicCommitResult>> results;
@@ -59,7 +66,7 @@ queue and stay synchronous; atomic test and real commits are serialized (one mut
      CleanUpFailedRequest(args);
 --- a/hwc/AsyncPresent.cpp
 +++ b/hwc/AsyncPresent.cpp
-@@ -0,0 +1,143 @@
+@@ -0,0 +1,158 @@
 +/*
 + * Copyright (C) 2026 The Android Open Source Project
 + *
@@ -88,6 +95,7 @@ queue and stay synchronous; atomic test and real commits are serialized (one mut
 +#include <cerrno>
 +#include <cstdio>
 +#include <cstring>
++#include <utility>
 +
 +#include <cutils/properties.h>
 +#include <utils/Trace.h>
@@ -123,12 +131,26 @@ queue and stay synchronous; atomic test and real commits are serialized (one mut
 +          strerror(errno));
 +    return nullptr;
 +  }
++  /* point 0: signalled from the start (the timeline begins at 0) */
++  sw_sync_create_fence_data data{};
++  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
++  snprintf(data.name, sizeof(data.name), "hwc-signaled");
++  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
++  if (ioctl(fd, HWC_SW_SYNC_IOC_CREATE_FENCE, &data) != 0) {
++    ALOGW("async present: signalled fence: %s, presenting synchronously",
++          strerror(errno));
++    close(fd);
++    return nullptr;
++  }
 +  ALOGI("async present on");
-+  return std::unique_ptr<AsyncPresent>(new AsyncPresent(fd));
++  return std::unique_ptr<AsyncPresent>(
++      new AsyncPresent(fd, MakeSharedFd(data.fence)));
 +}
 +
-+AsyncPresent::AsyncPresent(int timeline_fd)
-+    : timeline_fd_(timeline_fd), thread_(&AsyncPresent::ThreadFn, this) {
++AsyncPresent::AsyncPresent(int timeline_fd, SharedFd signaled_fence)
++    : timeline_fd_(timeline_fd),
++      signaled_fence_(std::move(signaled_fence)),
++      thread_(&AsyncPresent::ThreadFn, this) {
 +}
 +
 +AsyncPresent::~AsyncPresent() {
@@ -205,7 +227,7 @@ queue and stay synchronous; atomic test and real commits are serialized (one mut
 +}  // namespace android::drm_hwcomposer
 --- a/hwc/AsyncPresent.h
 +++ b/hwc/AsyncPresent.h
-@@ -0,0 +1,73 @@
+@@ -0,0 +1,83 @@
 +/*
 + * Copyright (C) 2026 The Android Open Source Project
 + *
@@ -244,6 +266,11 @@ queue and stay synchronous; atomic test and real commits are serialized (one mut
 + * frame commits in order (wait for the prior flip, commit, wait for this flip) and the caller gets a sw_sync fence
 + * (/dev/sw_sync timeline) that the thread signals once the frame is on screen, as the present/release fence.
 + * At most kMaxPending frames are queued; a full queue blocks the caller as before.
++ * Every plane of a queued frame gets an explicit in-fence (SignaledFence() when it has no acquire fence): a
++ * plane without one makes the kernel use implicit sync, the buffer's newest write fence. The commit runs after
++ * present returned, so a client may already be rendering into a buffer of this frame again (its release fence
++ * is the next frame's present fence): the commit would wait for that render, the render for the next present
++ * and that for this commit (2026-12-17: freeze after a DP hot-plug with lima, drm_hwcomposer exit on EBUSY).
 + * vendor.hwc.drm.async_present=1 turns it on (needs /dev/sw_sync).
 + */
 +class AsyncPresent {
@@ -261,14 +288,19 @@ queue and stay synchronous; atomic test and real commits are serialized (one mut
 +  auto OnCommitThread() const -> bool {
 +    return std::this_thread::get_id() == thread_.get_id();
 +  }
++  /* An already signalled fence (sw_sync point 0), the in-fence of planes without an acquire fence */
++  auto SignaledFence() const -> SharedFd {
++    return signaled_fence_;
++  }
 +
 + private:
-+  explicit AsyncPresent(int timeline_fd);
++  AsyncPresent(int timeline_fd, SharedFd signaled_fence);
 +  void ThreadFn();
 +
 +  static constexpr size_t kMaxPending = 2;
 +
 +  int timeline_fd_;
++  SharedFd signaled_fence_;
 +  uint32_t fences_ = 0;
 +  std::mutex mutex_;
 +  std::condition_variable cv_;
@@ -289,11 +321,19 @@ queue and stay synchronous; atomic test and real commits are serialized (one mut
  #include <xf86drmMode.h>
  
  #include <algorithm>
-@@ -490,15 +491,27 @@
+@@ -490,15 +491,27 @@ auto HwcDisplay::PresentStagedComposition(
    // slower display. WaitLastFrame() should be called before
    // WaitForPresenttime(), otherwise  can lead to a situation where hwc sleeps
    // for up to 1.25 vsync period and blocks viable presents in SurfaceFlinger.
 -  GetPipe().atomic_state_manager->WaitLastFrame();
+-
+-  uint32_t vperiod_ns = GetCurrentVsyncPeriodNs();
+-  if (desired_present_time && vperiod_ns != 0) {
+-    // DRM atomic uAPI does not support specifying that a commit should be
+-    // applied to some future vsync. Until such uAPI is available, sleep in
+-    // userspace until the next expected vsync time is consistent with the
+-    // desired present time.
+-    WaitForPresentTime(desired_present_time.value(), vperiod_ns);
 +  if (!async_present_checked_) {
 +    async_present_checked_ = true;
 +    if (!is_virtual_) {
@@ -306,14 +346,7 @@ queue and stay synchronous; atomic test and real commits are serialized (one mut
 +    async_desired_present_time_ = desired_present_time;
 +  } else {
 +    GetPipe().atomic_state_manager->WaitLastFrame();
- 
--  uint32_t vperiod_ns = GetCurrentVsyncPeriodNs();
--  if (desired_present_time && vperiod_ns != 0) {
--    // DRM atomic uAPI does not support specifying that a commit should be
--    // applied to some future vsync. Until such uAPI is available, sleep in
--    // userspace until the next expected vsync time is consistent with the
--    // desired present time.
--    WaitForPresentTime(desired_present_time.value(), vperiod_ns);
++
 +    uint32_t vperiod_ns = GetCurrentVsyncPeriodNs();
 +    if (desired_present_time && vperiod_ns != 0) {
 +      // DRM atomic uAPI does not support specifying that a commit should be
@@ -325,7 +358,7 @@ queue and stay synchronous; atomic test and real commits are serialized (one mut
    }
  
    // Check if validation was performed and update related stats. Otherwise
-@@ -1281,8 +1294,19 @@
+@@ -1281,8 +1294,19 @@ AtomicCommitArgs HwcDisplay::CreateModesetCommit(
    return args;
  }
  
@@ -345,11 +378,19 @@ queue and stay synchronous; atomic test and real commits are serialized (one mut
    const int64_t commit_start_time = ResourceManager::GetTimeMonotonicNs();
    const auto status_or_result = GetPipe()
                                      .device->GetAtomicCommitSink()
-@@ -1584,6 +1608,35 @@
+@@ -1584,6 +1608,43 @@ CommitStatus HwcDisplay::CommitStagedComposition(SharedFd &out_present_fence) {
      return CommitStatus::InternalFailure();
    }
  
 +  if (async_present_ && IsAsyncFrame(*a_args)) {
++    // Explicit in-fence for every plane, so the kernel does not fall back to
++    // the buffer's implicit write fence, which a client may already have
++    // replaced by its next render into it (AsyncPresent.h).
++    for (auto &joining : a_args->composition->plan) {
++      if (joining.layer.fb && !joining.layer.acquire_fence) {
++        joining.layer.acquire_fence = async_present_->SignaledFence();
++      }
++    }
 +    const auto desired = async_desired_present_time_;
 +    const uint32_t vperiod_ns = GetCurrentVsyncPeriodNs();
 +    auto fence = async_present_->Queue(
@@ -391,7 +432,7 @@ queue and stay synchronous; atomic test and real commits are serialized (one mut
  #include "hwc/HwcDisplayConfigs.h"
  #include "hwc/HwcLayer.h"
  #include "utils/BacklightController.h"
-@@ -490,6 +491,13 @@
+@@ -490,6 +491,13 @@ class HwcDisplay : public ICompositorDisplay {
    std::unique_ptr<BacklightController> backlight_controller_;
  
    PresentedCompositionCache last_presented_composition_;

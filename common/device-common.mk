@@ -67,3 +67,19 @@ PRODUCT_VENDOR_PROPERTIES += \
 # ~3000 lines per session on 2026-12-11. Warnings and errors only (log_tag_prop, vendor_init may set it).
 PRODUCT_VENDOR_PROPERTIES += \
     log.tag.InputDispatcher=W
+
+# Persistent logging on eng/userdebug (2026-12-17, to keep the logs of a freeze or a soft restart): logcatd writes
+# all buffers, kernel included, to /data/misc/logd/logcat* (2 MB per file, 256 files), as "logpersist.start" does.
+# Off on a running board: adb shell su 0 logpersist.stop. Product partition: vendor build.prop may not set this one.
+# logd ring buffers 16 MiB each (default 256 KiB held ~1 minute of a session; a hwcomposer restart on 2026-12-17
+# had already pushed its own cause out of the buffer when it was read).
+# Off 2026-12-17: ro.logd.size=16M has no effect: AOSP 17 logd (LogSize.cpp, b/196856709) takes the size
+# properties on debuggable builds only for ro.hardware.type=automotive or ro.hardware=android-desktop, so the
+# buffers stay 256 KiB (checked on the ZCU104). logcatd above keeps everything anyway; "logcat -G 16M" still works
+# live until the next reboot.
+#    ro.logd.size=16M
+ifneq ($(TARGET_BUILD_VARIANT),user)
+PRODUCT_PRODUCT_PROPERTIES += \
+    persist.logd.logpersistd=logcatd \
+    persist.logd.logpersistd.buffer=all
+endif

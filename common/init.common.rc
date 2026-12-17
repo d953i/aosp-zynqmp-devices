@@ -33,6 +33,15 @@ on init
     write /dev/cpuset/system-background/cpus 0-3
     write /dev/cpuset/top-app/cpus 0-3
 
+    # Workaround (2026-12-17): no CPU power-down in idle, WFI only. ZCU104 (zcu104_vcu image) froze 5.5 min after
+    # boot: CPU3 entered PSCI cpu-sleep-0 (psci_idle state1) and never woke ("rcu: Possible timer handling issue on
+    # cpu=3", workqueue lockup, then CPU0 soft lockup; UI and network dead), after "hard LOCKUP" warnings on idle
+    # CPU1/CPU0. Cause (PMU firmware / TF-A wake-up, tick broadcast) not found yet. Undo: write 0 to these files.
+    write /sys/devices/system/cpu/cpu0/cpuidle/state1/disable 1
+    write /sys/devices/system/cpu/cpu1/cpuidle/state1/disable 1
+    write /sys/devices/system/cpu/cpu2/cpuidle/state1/disable 1
+    write /sys/devices/system/cpu/cpu3/cpuidle/state1/disable 1
+
 # Off (2026-12-10): dragonboard debugfs sw_sync access for graphics tests; vendor_init may not setattr debugfs
 # (SELinux denial at every boot) and AOSP 17 keeps debugfs off user builds anyway
 #on early-boot

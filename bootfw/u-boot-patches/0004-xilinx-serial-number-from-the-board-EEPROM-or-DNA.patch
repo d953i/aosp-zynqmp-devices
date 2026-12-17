@@ -2,7 +2,7 @@ board: xilinx: serial# from the board EEPROM, else the device DNA
 
 Android showed no serial number: the Android bootmeth passes env serial# on as androidboot.serialno, fastboot reports
 it, but nothing set it. Set it at board_late_init from board_serial (ID EEPROM: the ZCU104's serial number), and on a
-board without one from the ZynqMP 96-bit device DNA (PS eFUSE, read through the PMU firmware: a17_5_bootfw_zcu104.sh
+board without one from the ZynqMP 96-bit device DNA (PS eFUSE, read through the PMU firmware: a17_5_bootfw.sh
 opens the DNA words next to EFUSE_IPDISABLE in the PMUFW's read-only MMIO list).
 
 The legacy EEPROM format's board_sn is 20 characters (0x00-0x13, e.g. "nnnnnnnnnnnnnn-nnnnn"), not 18: board_serial

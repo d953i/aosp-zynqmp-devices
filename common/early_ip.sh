@@ -9,7 +9,7 @@
 # (2026-12-12). A rule "from <address> lookup main suppress_prefixlength 0" lets replies use the subnet route of
 # the main table (default routes there ignored, so nothing else changes). netd rebuilds its rules when it starts
 # and the Ethernet service flushes the address when it takes eth0 over: both are put back every 0.5 s until boot
-# completes, then the rule is removed (Android's own routing from then on). 
+# completes, then the rule is removed (Android's own routing from then on).
 ADDR=$1
 [ -n "$ADDR" ] || exit 1
 IP=${ADDR%/*}

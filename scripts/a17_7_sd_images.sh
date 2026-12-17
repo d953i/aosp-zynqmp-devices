@@ -1,7 +1,7 @@
 #!/bin/bash
 # Copyright (C) 2026 Dmitriy Ivashin
 # SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
-# After a17_6_build.sh <target> (+ a17_5_bootfw_zcu104.sh for BOOT.BIN), make what goes on an SD card, in one step:
+# After a17_6_build.sh <target> (+ a17_5_bootfw.sh <target> for BOOT.BIN), make what goes on an SD card, in one step:
 #   out_amd_<target>/deploy/   boot.img, vendor_boot.img, super.img (sparse, slots a and b filled), BOOT.BIN, SHA256SUMS,
 #                              BUILD_INFO; every writer puts boot/vendor_boot into both slots too (a and b the same)
 #                              + update a card that already has the A16 layout, only the partitions asked for:
@@ -13,7 +13,7 @@
 #                              -> share this folder; a17_sd_image.sh makes it (SD_IMAGE=0 skips it)
 # Card already written once and in this machine's reader: a17_7_sd_update.sh <target> instead (deploy/ + card update).
 # BOOT.BIN: vendor/amd/<board>/bootfw/<target>/BOOT.BIN if a target has its own (e.g. with a bitstream), else
-# the board's generic vendor/amd/<board>/bootfw/BOOT.BIN (a17_5_bootfw_zcu104.sh).
+# the board's generic vendor/amd/<board>/bootfw/BOOT.BIN (a17_5_bootfw.sh).
 # Usage: device/amd/scripts/a17_7_sd_images.sh [target, default zcu104]   (env: AOSP, default the tree this script
 #        is in)
 # The images are read from out_amd_<target>/target/product/<device> (a17_6_build.sh; checked against its
@@ -24,6 +24,7 @@ SRC=$(cd $(dirname $0); pwd)
 PRODUCT=${1:-zcu104}
 AOSP=${AOSP:-$(cd $SRC/../../..; pwd)}
 DEVICE=zcu104
+case $PRODUCT in kv260*) DEVICE=kv260 ;; esac
 T=$AOSP/out_amd_$PRODUCT
 P=$T/target/product/$DEVICE
 # boot firmware: a target's own (e.g. with a bitstream) if built, else the board's generic one
@@ -39,7 +40,7 @@ echo "== SD images for $PRODUCT, start $(date)"
 grep -q "^PREVIOUS_BUILD_CONFIG := $PRODUCT-" $P/previous_build_config.mk 2>/dev/null ||
     { echo "$P is not a $PRODUCT build ($(cat $P/previous_build_config.mk 2>/dev/null)): a17_6_build.sh $PRODUCT first"; exit 1; }
 for f in boot.img vendor_boot.img super.img; do [ -f $P/$f ] || { echo "missing $P/$f: a17_6_build.sh $PRODUCT first"; exit 1; }; done
-[ -f $BOOTBIN ] || { echo "missing $BOOTBIN (a17_5_bootfw_zcu104.sh)"; exit 1; }
+[ -f $BOOTBIN ] || { echo "missing $BOOTBIN (a17_5_bootfw.sh $PRODUCT)"; exit 1; }
 rm -rf $O; mkdir -p $O
 cp -f $P/boot.img $P/vendor_boot.img $BOOTBIN $O/
 # super.img with BOTH slots filled (system_a and system_b, ... the same images): the build's super.img has only

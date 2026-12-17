@@ -17,7 +17,7 @@
 set -e
 SRC=$(cd $(dirname $0); pwd)
 PRODUCT=zcu104
-case "$1" in zcu104*) PRODUCT=$1; shift ;; esac
+case "$1" in zcu104*|kv260*) PRODUCT=$1; shift ;; esac
 AOSP=${AOSP:-$(cd $SRC/../../..; pwd)}
 export AOSP
 T=$AOSP/out_amd_$PRODUCT

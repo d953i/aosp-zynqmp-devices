@@ -8,7 +8,7 @@
 # pipe it prints every action); the log then holds the terminal output incl. control characters (less -R). Soong's
 # own full logs are in the out dir as usual: verbose.log.gz, error.log.
 # AOSP tree $AOSP (default the tree this script is in). Run a17_3_prep_device.sh, a17_4_kernel.sh <target> and
-# a17_5_bootfw_zcu104.sh <target> first.
+# a17_5_bootfw.sh <target> first.
 # aospext (Mesa, minigbm) needs meson >= 1.4 and python3 mako: venv $AOSP/.venv is put first in PATH.
 #
 # One out dir per target: OUT_DIR=out_amd_<target> in the tree, so every product keeps its own build (with one shared
