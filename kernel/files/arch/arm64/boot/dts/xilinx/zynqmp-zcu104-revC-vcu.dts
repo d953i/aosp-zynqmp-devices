@@ -12,7 +12,7 @@
  *   0x80110000 64 KB pl_compositor, 8 planes
  * Interrupts pl_ps_irq0: In0 VCU = SPI 89, In1 rgba2nv12 = SPI 90, In2 pl_compositor = SPI 91.
  * Clocks: clk_wiz on pl_clk0 (300 MHz): 333.333 MHz for the whole PL (VCU encoder/decoder/MCU masters to HP0-3/HPC0,
- * rgba2nv12 and compositor masters to HPC1, register bus), 33.333 MHz VCU PLL reference, 100 MHz VCU AXI-Lite.
+ * rgba2nv12 master to S_AXI_LPD, compositor to HPC1, register bus), 33.333 MHz VCU PLL ref., 100 MHz VCU AXI-Lite.
  * Compositor pixel clock = PS dp_video_ref_clk (DP_VIDEO_REF), set by its driver from the mode, up to 300 MHz.
  * vcu_resetn from its own proc_sys_reset on the AXI-Lite clock: PL reset or EMIO GPIO 0 (gpio 78) high.
  * Bindings: clock/xlnx,vcu.yaml, soc/xilinx/xlnx,vcu-settings.yaml, media/allegro,al5e.yaml; rgba2nv12 and the
@@ -47,6 +47,11 @@
 		clock-output-names = "zcu104_vcu_lite";
 	};
 
+	/*
+	 * 333.333 MHz, the design's default (create_project.tcl zcu104_vcu_axi_mhz); a design built with another value
+	 * needs its factor here (250 MHz: 5 / 6). The VCU drivers and rgba2nv12 (engine clock for its cycle counts)
+	 * read the rate.
+	 */
 	vcu_axi_clk: vcu-axi-clk {
 		compatible = "fixed-factor-clock";
 		#clock-cells = <0>;
@@ -114,15 +119,16 @@
 				      "m_axi_mcu_aclk", "s_axi_lite_aclk";
 		};
 
-		/* RGBA -> NV12 for the encoder input: AXI master on S_AXI_HPC1 (non-coherent), /dev/rgba2nv12 */
+		/* RGBA -> NV12 for the encoder input: AXI master on S_AXI_LPD (non-coherent), /dev/rgba2nv12 */
 		rgba2nv12@80100000 {
 			compatible = "aosp,rgba2nv12";
 			reg = <0x0 0x80100000 0x0 0x10000>;
 			interrupts = <0 90 4>;
+			clocks = <&vcu_axi_clk>;
 		};
 
 		/*
-		 * Display compositor: AXI read master on S_AXI_HPC1 (SmartConnect with rgba2nv12), pixel side on
+		 * Display compositor: AXI read master on S_AXI_HPC1 (its own port), pixel side on
 		 * DP_VIDEO_REF feeding the DPSUB live video input. The DPSUB then has no DMA planes and no DRM device of
 		 * its own: it is the DisplayPort bridge of the pl-compositor DRM device. DP audio and the DP AUX adapter
 		 * (DDC/CI backlight) stay with the DPSUB.

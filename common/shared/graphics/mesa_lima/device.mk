@@ -17,6 +17,13 @@ PRODUCT_VENDOR_PROPERTIES += \
 # 2026-12-12 at 1080p, settings global disable_window_blurs 1). SystemUI then uses its opaque scrims.
 PRODUCT_VENDOR_PROPERTIES += \
     ro.surface_flinger.supports_background_blur=0
+# AOSP 17 ignores that property: CrossWindowBlurListeners.CROSS_WINDOW_BLUR_SUPPORTED is hard-coded true, so
+# WindowManager reported blur enabled and SystemUI set a 17 px background blur on the shade; SurfaceFlinger then
+# composed the shade and every layer below it on the GPU (forceClientComposition) with a Kawase blur each frame.
+# SystemUI's own switch (BlurUtils.supportsBlursOnWindowsBase) turns it off: ZCU104 720p shade swipes 2026-12-21,
+# missed presents 208-293 -> 8-15 per 15 s, SystemUI 15-20 -> 20-27 fps, jank 74-86 % -> 30-34 %.
+PRODUCT_PRODUCT_PROPERTIES += \
+    persist.sysui.disableBlur=true
 
 # Region sampling (luma of the screen behind the taskbar/navigation handle, for light/dark icons) at most once a
 # second instead of every 100 ms: each sample is a GPU capture plus a CPU read of write-combined memory, ~35 ms,

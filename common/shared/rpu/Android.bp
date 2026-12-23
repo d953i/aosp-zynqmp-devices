@@ -4,6 +4,7 @@
 // rpmsg, its service, the rpu_tool test client and the R5 core 0 firmware. Kernel side: kernel/zynqmp_android.config
 // (XLNX_R5_REMOTEPROC, RPMSG_VIRTIO/NS/CTRL) and kernel/patches/0018 (split mode, rpmsg on core 0). Enabled by
 // device.mk / BoardConfig.mk in this directory (zcu104). Firmware sources: firmware/ (Vitis 2025.2, see README.md).
+// The KV260 firmware (kv260_rpu0.elf) is here too; the product kv260 does not use it yet.
 
 aidl_interface {
     name: "vendor.amd.hardware.rpu",
@@ -64,7 +65,8 @@ cc_binary {
     ],
     init_rc: ["vendor.amd.hardware.rpu-service.rc"],
     vintf_fragments: ["vendor.amd.hardware.rpu-service.xml"],
-    required: ["zcu104_rpu0.elf"],
+    // Off 2026-12-18: the board's firmware comes from device.mk (AMD_RPU_FIRMWARE: zcu104_rpu0.elf, kv260_rpu0.elf)
+    //required: ["zcu104_rpu0.elf"],
 }
 
 cc_binary {
@@ -78,4 +80,12 @@ prebuilt_firmware {
     name: "zcu104_rpu0.elf",
     vendor: true,
     src: "firmware/zcu104_rpu0.elf",
+}
+
+// the same firmware for the KV260 (2026-12-18, firmware/build.ps1 -Board kv260): no UART output (the BSP's stdout,
+// PS UART0, is off on the KV260)
+prebuilt_firmware {
+    name: "kv260_rpu0.elf",
+    vendor: true,
+    src: "firmware/kv260_rpu0.elf",
 }

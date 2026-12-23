@@ -1,0 +1,71 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] V4L2Encoder: SPS / PPS cache from the head of non-key frames
+
+Encoders without V4L2_CID_MPEG_VIDEO_PREPEND_SPSPPS_TO_IDR (the AMD ZynqMP VCU) get the cached SPS / PPS injected
+before each IDR, and the cache was refreshed from every non-key frame by parsing the whole frame: a byte-wise start
+code search through the output dma-buf, which is mapped uncached here. Recording 1080p30 from the KV260 cameras that
+was ~14 ms per frame, 414 ms CPU per second of the EncodeComponent thread (75 % in NalParser::locateNextNal).
+Parameter sets come before the first slice of an access unit, so the first 4 KB are copied once and parsed up to
+the first slice; when that does not settle it (no slice in the head, a parameter set cut by its end, a frame up to
+4 KB) the whole frame is scanned as before. Added by _configs_zynqmp_aosp17 patches/external/v4l2_codec2
+(a17_3_prep_device.sh), 2026-12-19.
+
+diff --git a/v4l2/V4L2Encoder.cpp b/v4l2/V4L2Encoder.cpp
+--- a/v4l2/V4L2Encoder.cpp
++++ b/v4l2/V4L2Encoder.cpp
+@@ -19,6 +19,7 @@
+ 
+ #include <v4l2_codec2/common/EncodeHelpers.h>
+ #include <v4l2_codec2/common/Fourcc.h>
++#include <v4l2_codec2/common/H264NalParser.h>
+ #include <v4l2_codec2/components/BitstreamBuffer.h>
+ #include <v4l2_codec2/v4l2/V4L2Device.h>
+ 
+@@ -36,6 +37,34 @@
+ // Use quadruple size of kMaxBitstreamBufferSizeInBytes when the input frame size is larger than
+ // 1440p, double if larger than 1080p. This is chosen empirically for some 4k encoding use cases and
+ // the Android CTS VideoEncoderTest (crbug.com/927284).
++// SPS / PPS of a non-key frame, from its head only: parameter sets come before the first slice of an access unit.
++// The frame's buffer is mapped uncached on the AMD ZynqMP (VCU output dma-buf), and the NAL parser's byte-wise
++// start code search over the whole frame cost ~14 ms per 1080p frame (EncodeComponent 414 ms CPU/s at 30 fps,
++// 2026-12-19). The head is copied once (burst reads) and parsed until the first slice. Returns false when the
++// head does not settle it (no slice in it, or a parameter set cut by its end): the caller scans the whole frame.
++bool extractSPSPPSBeforeSlice(const uint8_t* data, size_t size, std::vector<uint8_t>* sps,
++                              std::vector<uint8_t>* pps) {
++    constexpr size_t kHeadSize = 4096;
++    if (size <= kHeadSize) return false;
++    std::vector<uint8_t> head(data, data + kHeadSize);
++    const uint8_t* end = head.data() + head.size();
++    H264NalParser parser(head.data(), head.size());
++    std::vector<uint8_t> newSps, newPps;
++    while (parser.locateNextNal()) {
++        if (parser.data() >= end) return false;  // a start code in the last bytes
++        const uint8_t type = parser.type();
++        if (type >= 1 && type <= H264NalParser::kIDRType) {  // a slice: no parameter set after it
++            if (!newSps.empty()) *sps = std::move(newSps);
++            if (!newPps.empty()) *pps = std::move(newPps);
++            return true;
++        }
++        if (parser.data() + parser.length() >= end) return false;  // cut by the end of the head
++        if (type == H264NalParser::kSPSType) newSps.assign(parser.data(), parser.data() + parser.length());
++        if (type == H264NalParser::kPPSType) newPps.assign(parser.data(), parser.data() + parser.length());
++    }
++    return false;
++}
++
+ size_t GetMaxOutputBufferSize(const ui::Size& size) {
+     if (getArea(size) > k1440PSizeInPixels) return kMaxBitstreamBufferSizeInBytes * 4;
+     if (getArea(size) > k1080PSizeInPixels) return kMaxBitstreamBufferSizeInBytes * 2;
+@@ -950,7 +979,11 @@
+             C2ConstLinearBlock constBlock = bitstreamBuffer->dmabuf->share(
+                     bitstreamBuffer->dmabuf->offset(), encodedDataSize, C2Fence());
+             C2ReadView readView = constBlock.map().get();
+-            extractSPSPPS(readView.data(), encodedDataSize, &mCachedSPS, &mCachedPPS);
++            // Off 2026-12-19 (the whole frame byte by byte, uncached: ~14 ms per 1080p frame):
++            // extractSPSPPS(readView.data(), encodedDataSize, &mCachedSPS, &mCachedPPS);
++            if (!extractSPSPPSBeforeSlice(readView.data(), encodedDataSize, &mCachedSPS, &mCachedPPS)) {
++                extractSPSPPS(readView.data(), encodedDataSize, &mCachedSPS, &mCachedPPS);
++            }
+             mOutputBufferDoneCb.Run(encodedDataSize, timestamp.InMicroseconds(),
+                                     buffer->isKeyframe(), std::move(bitstreamBuffer));
+         } else {

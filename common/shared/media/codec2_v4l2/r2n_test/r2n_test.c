@@ -29,6 +29,22 @@ struct rgba2nv12_convert {
     __u32 width, height, src_stride, dst_stride, timeout_ms, cycles;
 };
 #define RGBA2NV12_IOC_CONVERT _IOWR('R', 0x01, struct rgba2nv12_convert)
+struct rgba2nv12_info {
+    __u32 id, clock_hz, reserved[6];
+};
+#define RGBA2NV12_IOC_INFO _IOR('R', 0x02, struct rgba2nv12_info)
+
+// engine clock cycles per ms: from the driver; 250 MHz when it does not know (older kernel, no clock in
+// the device tree)
+static double cycles_per_ms(int dev) {
+    struct rgba2nv12_info info = { 0 };
+    if (ioctl(dev, RGBA2NV12_IOC_INFO, &info) < 0 || !info.clock_hz) {
+        printf("engine clock unknown: times assume 250 MHz\n");
+        return 250e3;
+    }
+    printf("engine clock %.3f MHz\n", info.clock_hz / 1e6);
+    return info.clock_hz / 1e3;
+}
 
 static int heap_alloc(size_t len) {
     int h = open("/dev/dma_heap/default_cma_region", O_RDWR | O_CLOEXEC);
@@ -59,6 +75,7 @@ int main(int argc, char** argv) {
     size_t slen = (size_t)sstride * h, ylen = (size_t)dstride * h, dlen = ylen + (size_t)dstride * h / 2;
     int dev = open("/dev/rgba2nv12", O_RDWR | O_CLOEXEC);
     if (dev < 0) { perror("/dev/rgba2nv12"); return 1; }
+    const double cpm = cycles_per_ms(dev);
     int sfd = heap_alloc(slen), dfd = heap_alloc(dlen);
     uint8_t* s = mmap(NULL, slen, PROT_READ | PROT_WRITE, MAP_SHARED, sfd, 0);
     uint8_t* d = mmap(NULL, dlen, PROT_READ | PROT_WRITE, MAP_SHARED, dfd, 0);
@@ -113,7 +130,7 @@ int main(int argc, char** argv) {
             }
         sync_buf(dfd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
         printf("%dx%d %s: %s (%d bad bytes), engine %.3f ms\n", w, h, swap ? "BGRA" : "RGBA",
-               bad ? "FAIL" : "PASS", bad, c.cycles / 250e3);
+               bad ? "FAIL" : "PASS", bad, c.cycles / cpm);
         errors += bad;
     }
 
@@ -122,7 +139,7 @@ int main(int argc, char** argv) {
         struct rgba2nv12_convert c = { .src_fd = sfd, .dst_fd = dfd, .dst_uv_fd = -1, .dst_uv_offset = ylen,
                                        .width = w, .height = h, .src_stride = sstride, .dst_stride = dstride };
         if (ioctl(dev, RGBA2NV12_IOC_CONVERT, &c) < 0) { perror("RGBA2NV12_IOC_CONVERT"); return 1; }
-        eng += c.cycles / 250e3;
+        eng += c.cycles / cpm;
     }
     double t = now_ms() - t0;
     printf("%d conversions: %.3f ms each (engine %.3f ms), %.0f MB/s RGBA in\n", loops, t / loops, eng / loops,

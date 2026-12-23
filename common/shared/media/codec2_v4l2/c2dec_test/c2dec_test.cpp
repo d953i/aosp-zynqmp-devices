@@ -194,5 +194,13 @@ int main(int argc, char** argv) {
     AMediaFormat_delete(trackFormat);
     AMediaExtractor_delete(ex);
     close(fd);
-    return outputDone ? 0 : 1;
+    /*
+     * Off 2026-12-19 (FORTIFY "pthread_mutex_lock called on a destroyed mutex" at exit, 1 run in 4 on the KV260):
+     * return outputDone ? 0 : 1;
+     * exit() runs the static destructors while a binder pool thread may still be in a Codec2 callback; leave
+     * without them.
+     */
+    fflush(stdout);
+    fflush(stderr);
+    _exit(outputDone ? 0 : 1);
 }

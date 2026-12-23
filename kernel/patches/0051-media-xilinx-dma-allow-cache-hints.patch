@@ -1,0 +1,20 @@
+Subject: [PATCH] media: xilinx-dma: allow cache hints (cached MMAP buffers on request)
+
+The PL video DMA masters are not cache coherent, so vb2-dma-contig maps MMAP buffers uncached and a CPU that reads
+every frame (the Android external camera HAL converts each frame to YU12 with libyuv) reads at uncached speed:
+about 70 MB/s on the ZynqMP A53s, 90 ms for a 1080p RGB frame (KV260 2026-12-18). With allow_cache_hints a client
+that passes V4L2_MEMORY_FLAG_NON_COHERENT to REQBUFS gets cached buffers; vb2 cleans / invalidates them around the
+DMA. Other clients are unchanged (the flag is ignored without it). 2026-12-18.
+
+diff -ruN a/drivers/media/platform/xilinx/xilinx-dma.c b/drivers/media/platform/xilinx/xilinx-dma.c
+--- a/drivers/media/platform/xilinx/xilinx-dma.c
++++ b/drivers/media/platform/xilinx/xilinx-dma.c
+@@ -1916,6 +1916,8 @@
+ 	dma->queue.buf_struct_size = sizeof(struct xvip_dma_buffer);
+ 	dma->queue.ops = &xvip_dma_queue_qops;
+ 	dma->queue.mem_ops = &vb2_dma_contig_memops;
++	/* cached MMAP buffers on request (V4L2_MEMORY_FLAG_NON_COHERENT): the PL masters are not cache coherent */
++	dma->queue.allow_cache_hints = 1;
+ 	dma->queue.timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC
+ 				   | V4L2_BUF_FLAG_TSTAMP_SRC_EOF;
+ 	dma->queue.dev = dma->xdev->dev;

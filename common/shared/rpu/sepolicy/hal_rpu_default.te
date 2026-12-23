@@ -11,8 +11,11 @@ type hal_rpu_service, hal_service_type, service_manager_type;
 typeattribute hal_rpu_default halserverdomain;
 binder_use(hal_rpu_default)
 add_service(hal_rpu_default, hal_rpu_service)
-allow platform_app hal_rpu_service:service_manager find;
-allow platform_app hal_rpu_default:binder { call transfer };
+# Off 2026-12-18: an app targeting SDK 36 runs as platform_app_36, not platform_app
+#allow platform_app hal_rpu_service:service_manager find;
+#allow platform_app hal_rpu_default:binder { call transfer };
+allow platform_app_all hal_rpu_service:service_manager find;
+allow platform_app_all hal_rpu_default:binder { call transfer };
 
 # /sys/class/remoteproc/remoteprocN/{name,state,firmware} (genfs_contexts: the RPU cluster device) and the
 # /sys/class/{remoteproc,rpmsg} links to them

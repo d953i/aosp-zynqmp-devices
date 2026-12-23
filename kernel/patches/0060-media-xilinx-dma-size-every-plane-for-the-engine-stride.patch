@@ -1,0 +1,110 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] media: xilinx-dma: size every plane for the one stride of the DMA engine
+
+The frame buffer DMA engine has one stride for all planes of a frame (its STRIDE register, written with the
+bytes per line of plane 0). For formats with one buffer per plane (NV12M, NV16M, ...) the format code clamped the
+bytes per line of each plane on its own and sized each plane from its own value. A request that pads plane 0
+only gave a chroma plane that is too small: v4l2-ctl --set-fmt-video keeps the bytes per line of the format
+before (YUYV after boot, 3840 for 1920x1080), so NV12M came out as plane 0 3840 bytes per line, plane 1 1920
+bytes per line and 1920 * 540 bytes. The engine wrote the 540 chroma lines 3840 bytes apart: 1 MB past the end of
+the plane with every frame, into whatever followed it in the CMA area. On the AMD KV260 (IAS0 camera, the first
+v4l2-ctl stream after boot) that was memory of Android processes: launcher, Settings and system_server crashed
+at addresses 0x7f7f7f7f... (chroma of a grey scene).
+
+The other planes now take the bytes per line of plane 0, and the buffer queue drops a buffer with a plane that
+is too small for its lines at that stride. The single-planar branch computed the image size from the width and
+not from the bytes per line (same overrun for a padded line; not used by the ZCU104 / KV260 nodes, compiled
+only). The default format reports its number of memory planes: it was 0 until the first S_FMT, and v4l2-ctl clears
+the bytes per line of that many planes only, which is how the default's 3840 survived into NV12M after boot.
+
+---
+--- a/drivers/media/platform/xilinx/xilinx-dma.c	2026-12-22 07:11:26.387426960 -0500
++++ b/drivers/media/platform/xilinx/xilinx-dma.c	2026-12-22 07:16:01.681426639 -0500
+@@ -800,6 +800,26 @@
+ 			if (dma->fmtinfo->buffers == 2 || dma->fmtinfo->buffers == 3) {
+ 				dma_addr_t chroma_addr =
+ 					vb2_dma_contig_plane_dma_addr(vb, 1);
++				unsigned int p;
++
++				/*
++				 * The engine writes every plane with plane 0's stride (it has one): a plane too small
++				 * for its lines that far apart is never given to it (the format code sizes the planes
++				 * for it since 2026-12-22; this catches whatever else gets it wrong, the overrun is
++				 * memory of other processes).
++				 */
++				for (p = 0; p < dma->fmtinfo->buffers; p++) {
++					size_t lines = dma->xt.numf / (p ? dma->fmtinfo->vsub : 1);
++					size_t need = lines ? (lines - 1) * bpl + dma->sgl.size : 0;
++
++					if (vb2_plane_size(vb, p) < need) {
++						dev_err_ratelimited(dma->xdev->dev,
++								    "plane %u: %lu bytes, %zu needed at %u bytes per line, buffer dropped\n",
++								    p, vb2_plane_size(vb, p), need, bpl);
++						vb2_buffer_done(&buf->buf.vb2_buf, VB2_BUF_STATE_ERROR);
++						return;
++					}
++				}
+ 				luma_size = bpl * dma->xt.numf;
+ 				dma->sgl.dst_icg = (size_t)(chroma_addr - addr - luma_size);
+ 				dma->sgl.src_icg = dma->sgl.dst_icg;
+@@ -1374,7 +1394,15 @@
+ 					}
+ 				}
+ 			} else {
+-				/* Handling non-contiguous data with mplanes */
++				/*
++				 * Handling non-contiguous data with mplanes. The DMA engine has one stride for all
++				 * planes (the frame buffer's STRIDE register, written with plane 0's bytes per line),
++				 * so the other planes take plane 0's value. Each plane used to be clamped on its own:
++				 * a request with only plane 0 padded (v4l2-ctl --set-fmt-video keeps the bytes per line
++				 * of the format before, YUYV after boot: 3840 for a 1920 wide NV12M) left plane 1 at
++				 * 1920 * 540 bytes, and the engine wrote its 540 lines 3840 bytes apart: 1 MB past the
++				 * end of the plane, into memory of other processes (KV260 IAS0, 2026-12-22).
++				 */
+ 				hsub = info->hsub;
+ 				vsub = info->vsub;
+ 				for (i = 0; i < info->num_planes; i++) {
+@@ -1384,8 +1412,9 @@
+ 						   padding_factor_nume * bpl_nume) /
+ 						   (padding_factor_deno * bpl_deno);
+ 					min_bpl = roundup(min_bpl, dma->align);
+-					bpl = rounddown(plane_fmt[i].bytesperline,
+-							dma->align);
++					/* Off 2026-12-22 (one stride): bpl = rounddown(plane_fmt[i].bytesperline, dma->align); */
++					bpl = i ? plane_fmt[0].bytesperline :
++						  rounddown(plane_fmt[i].bytesperline, dma->align);
+ 					plane_fmt[i].bytesperline =
+ 							clamp(bpl, min_bpl, max_bpl);
+ 					plane_fmt[i].sizeimage =
+@@ -1412,7 +1441,18 @@
+ 			max_bpl = rounddown(XVIP_DMA_MAX_WIDTH, dma->align);
+ 			bpl = rounddown(pix->bytesperline, dma->align);
+ 			pix->bytesperline = clamp(bpl, min_bpl, max_bpl);
+-			pix->sizeimage = pix->width * pix->height * info->bpp / 8;
++			/*
++			 * From the bytes per line, as the multi-planar branch for one buffer above: the engine
++			 * writes the lines (and a chroma plane behind them) that far apart, so width * height is
++			 * too small when the line is padded (2026-12-22; this branch is not used on the ZCU104 /
++			 * KV260 designs, their nodes are multi-planar).
++			 * Off 2026-12-22: pix->sizeimage = pix->width * pix->height * info->bpp / 8;
++			 */
++			if (info->num_planes == 1)
++				pix->sizeimage = pix->bytesperline * pix->height;
++			else
++				pix->sizeimage = DIV_ROUND_UP(pix->bytesperline * pix->height * info->bpp,
++							      BITS_PER_BYTE);
+ 		}
+ 	}
+ 
+@@ -1756,6 +1796,11 @@
+ 		pix_mp->field = V4L2_FIELD_NONE;
+ 		pix_mp->width = XVIP_DMA_DEF_WIDTH;
+ 		pix_mp->height = XVIP_DMA_DEF_HEIGHT;
++		/*
++		 * The default format's memory planes (was 0 until the first S_FMT: v4l2-ctl --set-fmt-video clears the
++		 * bytes per line of num_planes planes, so after boot it kept the default's 3840 for plane 0)
++		 */
++		pix_mp->num_planes = dma->fmtinfo->buffers;
+ 
+ 		/* Handling contiguous data with mplanes */
+ 		if (dma->fmtinfo->buffers == 1) {

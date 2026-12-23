@@ -1,0 +1,19 @@
+Subject: [PATCH] media: xilinx-dma: default height for the multi-planar format
+
+xvip_dma_init() sets the default format's width (1920) but not its height in the multi-planar branch, so a video node
+starts as 1920x0 with sizeimage 0 (the single-planar branch sets both). A client that does not set a format first
+(v4l2-ctl --stream-mmap on the KV260 IAS0 node) gets VIDIOC_REQBUFS -EINVAL and a WARN in vb2_core_reqbufs (plane
+size 0). The camera HAL sets the format first, so it was not affected. Height 1080 as the single-planar branch.
+Applies to kernel/files/drivers/media/platform/xilinx/xilinx-dma.c after 0045 (2026-12-18).
+
+diff -ruN a/drivers/media/platform/xilinx/xilinx-dma.c b/drivers/media/platform/xilinx/xilinx-dma.c
+--- a/drivers/media/platform/xilinx/xilinx-dma.c
++++ b/drivers/media/platform/xilinx/xilinx-dma.c
+@@ -1394,6 +1394,7 @@
+ 		pix_mp->colorspace = V4L2_COLORSPACE_SRGB;
+ 		pix_mp->field = V4L2_FIELD_NONE;
+ 		pix_mp->width = XVIP_DMA_DEF_WIDTH;
++		pix_mp->height = XVIP_DMA_DEF_HEIGHT;
+
+ 		/* Handling contiguous data with mplanes */
+ 		if (dma->fmtinfo->buffers == 1) {

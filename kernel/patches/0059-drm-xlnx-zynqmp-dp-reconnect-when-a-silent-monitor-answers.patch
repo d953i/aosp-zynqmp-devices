@@ -1,0 +1,229 @@
+Subject: drm: xlnx: zynqmp_dp: reconnect the display when a silent monitor starts to answer
+
+The EDID retries after a hot plug (previous patch) stop after 5 s. A monitor that is asleep or shows another input
+can stay silent for longer: KV260 + LG FHD at boot, HPD high and three reads of 5 s each without an answer. Android
+then ran at 640x480 (no-EDID fallback modes) until the cable was replugged. Reading the EDID later is not enough:
+the connector status stays "connected", and drm_hwcomposer builds the display anew only when that changes.
+
+After a failed read, poll the EDID every 2 s while HPD is high. Once the monitor answers, report the connector as
+disconnected for 1 s and then as connected, as if the cable was replugged. While it polls, probes read the EDID once
+instead of retrying for 5 s each (the display was up 10 s later at boot).
+
+debugfs test/edid_fail = 1 makes EDID reads fail, to test this with any monitor.
+
+--- a/drivers/gpu/drm/xlnx/zynqmp_dp.c
++++ b/drivers/gpu/drm/xlnx/zynqmp_dp.c
+@@ -364,6 +364,10 @@
+  * @hpd_work: hot plug detection worker
+  * @hpd_irq_work: hot plug detection IRQ worker
+  * @ignore_hpd: If set, HPD events and IRQs are ignored
++ * @edid_work: polls a monitor whose EDID could not be read
++ * @edid_missing: the last EDID read failed with HPD high, @edid_work is polling
++ * @edid_replug: report the connector as disconnected (short reconnect by @edid_work)
++ * @edid_fail: debugfs, EDID reads fail as if the monitor did not answer
+  * @status: connection status
+  * @enabled: flag to indicate if the device is enabled
+  * @dpcd: DP configuration data from currently connected sink device
+@@ -382,6 +386,7 @@
+ 	struct drm_bridge bridge;
+ 	struct work_struct hpd_work;
+ 	struct work_struct hpd_irq_work;
++	struct delayed_work edid_work;
+ 	struct completion aux_done;
+ 	struct mutex lock;
+ 
+@@ -397,6 +402,9 @@
+ 	bool enabled;
+ 	bool ignore_aux_errors;
+ 	bool ignore_hpd;
++	bool edid_missing;
++	bool edid_replug;
++	bool edid_fail;
+ 
+ 	struct zynqmp_dp_train_set_priv debugfs_train_set[ZYNQMP_DP_MAX_LANES];
+ 	struct zynqmp_dp_mode mode;
+@@ -1685,6 +1693,9 @@
+ 
+ 	lockdep_assert_held(&dp->lock);
+ 
++	if (dp->edid_replug)
++		goto disconnected;
++
+ 	/*
+ 	 * This is from heuristic. It takes some delay (ex, 100 ~ 500 msec) to
+ 	 * get the HPD signal with some monitors.
+@@ -1738,25 +1749,116 @@
+  */
+ #define ZYNQMP_DP_EDID_RETRIES				50
+ 
++/*
++ * A monitor can stay silent for longer than those retries (waking up, or showing another input: KV260 + LG FHD at
++ * boot, more than 15 s). The connector then has the no-EDID fallback modes. zynqmp_dp_edid_work_func() polls the
++ * EDID from then on, and once the monitor answers it reports the connector as disconnected for a moment and then as
++ * connected again, like a replugged cable: user space takes a new mode list only on that (the connector status is
++ * all that Android's drm_hwcomposer compares). While it polls, a probe reads the EDID only once, so several probes
++ * at boot do not add up to 5 s each.
++ */
++#define ZYNQMP_DP_EDID_POLL_MS				2000
++#define ZYNQMP_DP_EDID_REPLUG_MS			1000
++
++static bool zynqmp_dp_hpd_high(struct zynqmp_dp *dp)
++{
++	return zynqmp_dp_read(dp, ZYNQMP_DP_INTERRUPT_SIGNAL_STATE) &
++	       ZYNQMP_DP_INTERRUPT_SIGNAL_STATE_HPD;
++}
++
++/* The base EDID block can be read and is valid (no messages: this is expected to fail) */
++static bool zynqmp_dp_edid_answers(struct zynqmp_dp *dp)
++{
++	static const u8 header[] = { 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00 };
++	u8 offset = 0, sum = 0;
++	struct i2c_msg msgs[] = {
++		{ .addr = DDC_ADDR, .len = 1, .buf = &offset },
++		{ .addr = DDC_ADDR, .flags = I2C_M_RD, .len = EDID_LENGTH },
++	};
++	unsigned int i;
++	u8 *buf;
++	bool ok;
++
++	if (READ_ONCE(dp->edid_fail))
++		return false;
++
++	buf = kzalloc(EDID_LENGTH, GFP_KERNEL);
++	if (!buf)
++		return false;
++
++	msgs[1].buf = buf;
++	ok = i2c_transfer(&dp->aux.ddc, msgs, ARRAY_SIZE(msgs)) == ARRAY_SIZE(msgs) &&
++	     !memcmp(buf, header, sizeof(header));
++	for (i = 0; i < EDID_LENGTH; i++)
++		sum += buf[i];
++	kfree(buf);
++
++	return ok && !sum;
++}
++
++static void zynqmp_dp_edid_work_func(struct work_struct *work)
++{
++	struct zynqmp_dp *dp = container_of(to_delayed_work(work), struct zynqmp_dp, edid_work);
++	enum drm_connector_status status;
++
++	if (dp->edid_replug) {
++		/* second half of the reconnect: the real status again */
++		scoped_guard(mutex, &dp->lock) {
++			dp->edid_replug = false;
++			status = __zynqmp_dp_bridge_detect(dp);
++		}
++		drm_bridge_hpd_notify(&dp->bridge, status);
++		return;
++	}
++
++	if (!READ_ONCE(dp->edid_missing))
++		return;
++
++	if (!zynqmp_dp_hpd_high(dp)) {
++		/* unplugged: the next hot plug event starts over */
++		WRITE_ONCE(dp->edid_missing, false);
++		return;
++	}
++
++	if (!zynqmp_dp_edid_answers(dp)) {
++		schedule_delayed_work(&dp->edid_work, msecs_to_jiffies(ZYNQMP_DP_EDID_POLL_MS));
++		return;
++	}
++
++	dev_info(dp->dev, "the monitor answers EDID reads now, reconnecting the display\n");
++	WRITE_ONCE(dp->edid_missing, false);
++	scoped_guard(mutex, &dp->lock) {
++		dp->edid_replug = true;
++		dp->status = connector_status_disconnected;
++	}
++	drm_bridge_hpd_notify(&dp->bridge, connector_status_disconnected);
++	schedule_delayed_work(&dp->edid_work, msecs_to_jiffies(ZYNQMP_DP_EDID_REPLUG_MS));
++}
++
+ static const struct drm_edid *zynqmp_dp_bridge_edid_read(struct drm_bridge *bridge,
+ 							 struct drm_connector *connector)
+ {
+ 	struct zynqmp_dp *dp = bridge_to_dp(bridge);
+ 	const struct drm_edid *drm_edid;
+-	unsigned int i;
++	unsigned int i, retries = READ_ONCE(dp->edid_missing) ? 0 : ZYNQMP_DP_EDID_RETRIES;
+ 
+ 	/* Off 2026-12-19 (retries after a hot plug): return drm_edid_read_ddc(connector, &dp->aux.ddc); */
+ 	for (i = 0; ; i++) {
+-		drm_edid = drm_edid_read_ddc(connector, &dp->aux.ddc);
+-		if (drm_edid || i == ZYNQMP_DP_EDID_RETRIES ||
+-		    !(zynqmp_dp_read(dp, ZYNQMP_DP_INTERRUPT_SIGNAL_STATE) &
+-		      ZYNQMP_DP_INTERRUPT_SIGNAL_STATE_HPD))
++		drm_edid = READ_ONCE(dp->edid_fail) ? NULL : drm_edid_read_ddc(connector, &dp->aux.ddc);
++		if (drm_edid || i == retries || !zynqmp_dp_hpd_high(dp))
+ 			break;
+ 		msleep(100);
+ 	}
+ 	if (i)
+ 		dev_info(dp->dev, "EDID %s after %u retries\n", drm_edid ? "read" : "not read", i);
+ 
++	if (drm_edid) {
++		WRITE_ONCE(dp->edid_missing, false);
++	} else if (!READ_ONCE(dp->edid_missing) && zynqmp_dp_hpd_high(dp)) {
++		WRITE_ONCE(dp->edid_missing, true);
++		schedule_delayed_work(&dp->edid_work, msecs_to_jiffies(ZYNQMP_DP_EDID_POLL_MS));
++	}
++
+ 	return drm_edid;
+ }
+ 
+@@ -2255,6 +2357,28 @@
+ DEFINE_DEBUGFS_ATTRIBUTE(fops_zynqmp_dp_ignore_hpd, zynqmp_dp_ignore_hpd_get,
+ 			 zynqmp_dp_ignore_hpd_set, "%llu\n");
+ 
++static int zynqmp_dp_edid_fail_get(void *data, u64 *val)
++{
++	struct zynqmp_dp *dp = data;
++
++	*val = READ_ONCE(dp->edid_fail);
++	return 0;
++}
++
++static int zynqmp_dp_edid_fail_set(void *data, u64 val)
++{
++	struct zynqmp_dp *dp = data;
++
++	if (val != !!val)
++		return -EINVAL;
++
++	WRITE_ONCE(dp->edid_fail, val);
++	return 0;
++}
++
++DEFINE_DEBUGFS_ATTRIBUTE(fops_zynqmp_dp_edid_fail, zynqmp_dp_edid_fail_get,
++			 zynqmp_dp_edid_fail_set, "%llu\n");
++
+ static void zynqmp_dp_bridge_debugfs_init(struct drm_bridge *bridge,
+ 					  struct dentry *root)
+ {
+@@ -2277,6 +2401,7 @@
+ 	CREATE_FILE(lanes);
+ 	CREATE_FILE(ignore_aux_errors);
+ 	CREATE_FILE(ignore_hpd);
++	CREATE_FILE(edid_fail);
+ 
+ 	for (i = 0; i < dp->num_lanes; i++) {
+ 		static const char fmt[] = "lane%d_preemphasis";
+@@ -2445,6 +2570,7 @@
+ 
+ 	INIT_WORK(&dp->hpd_work, zynqmp_dp_hpd_work_func);
+ 	INIT_WORK(&dp->hpd_irq_work, zynqmp_dp_hpd_irq_work_func);
++	INIT_DELAYED_WORK(&dp->edid_work, zynqmp_dp_edid_work_func);
+ 
+ 	/* Acquire all resources (IOMEM, IRQ and PHYs). */
+ 	dp->iomem = devm_platform_ioremap_resource_byname(pdev, "dp");
+@@ -2538,6 +2664,7 @@
+ 
+ 	cancel_work_sync(&dp->hpd_irq_work);
+ 	cancel_work_sync(&dp->hpd_work);
++	cancel_delayed_work_sync(&dp->edid_work);
+ 
+ 	zynqmp_dp_write(dp, ZYNQMP_DP_TRANSMITTER_ENABLE, 0);
+ 	zynqmp_dp_write(dp, ZYNQMP_DP_INT_DS, 0xffffffff);

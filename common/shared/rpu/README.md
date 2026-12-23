@@ -31,9 +31,14 @@ Memory map of core 0 (AMD's OpenAMP defaults, the same on both sides):
 ## Firmware build (Windows, Vitis 2025.2)
 
 ```powershell
-C:\AMDDesignTools\2025.2\Vitis\bin\vitis.bat -s vitis_platform.py M:\Claude\zcu104_r5\ws M:\Claude\aosp16_bootfw\zcu104_ps_only.xsa
-pwsh -File build.ps1 -Bsp M:\Claude\zcu104_r5\ws\zcu104_r5_plat\psu_cortexr5_0\standalone_r5_0\bsp
+C:\AMDDesignTools\2025.2\Vitis\bin\vitis.bat -s vitis_platform.py <workspace> <ZCU104 PS xsa>
+pwsh -File build.ps1 -Bsp <workspace>\zcu104_r5_plat\psu_cortexr5_0\standalone_r5_0\bsp
 ```
+
+KV260 (2026-12-18): `pwsh -File build.ps1 -Board kv260` writes `firmware/kv260_rpu0.elf` from the same BSP (the
+RPU, GIC, IPI and TCM are the same in the K26): the same firmware linked with `--wrap=outbyte` to a no-op
+(`RPU_NO_UART`, `helper.c`), since the BSP's stdout is PS UART0, which is off on the KV260. The product `kv260` does
+not use it yet (its device tree has no R5 nodes); a board selects its firmware with `AMD_RPU_FIRMWARE` in `device.mk`.
 
 `build.ps1` writes `firmware/zcu104_rpu0.elf` (debug info stripped). The unstripped ELF and the map stay in
 `firmware/out/`. The sources are AMD's `openamp_echo_test` platform files (`platform_info.*`, `rsc_table.*`,

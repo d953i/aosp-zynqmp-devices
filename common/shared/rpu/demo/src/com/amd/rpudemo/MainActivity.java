@@ -127,8 +127,11 @@ public class MainActivity extends Activity {
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
         head.addView(text("Cortex-R5F real-time cores", 22, true));
-        TextView sub = text("AMD Zynq UltraScale+ MPSoC (ZCU104)\nLinux remoteproc + rpmsg, vendor.amd.hardware.rpu HAL",
-                14, false);
+        // Off 2026-12-18: the board from the build (ZCU104, KV260)
+        //TextView sub = text("AMD Zynq UltraScale+ MPSoC (ZCU104)\nLinux remoteproc + rpmsg, vendor.amd.hardware.rpu HAL",
+        //        14, false);
+        TextView sub = text("AMD Zynq UltraScale+ MPSoC (" + android.os.Build.DEVICE.toUpperCase(java.util.Locale.ROOT)
+                + ")\nLinux remoteproc + rpmsg, vendor.amd.hardware.rpu HAL", 14, false);
         sub.setGravity(Gravity.END);
         head.addView(sub, new LinearLayout.LayoutParams(0, -2, 1));
         page.addView(head);

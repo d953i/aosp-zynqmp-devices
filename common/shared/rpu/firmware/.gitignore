@@ -1,1 +1,3 @@
 out/
+# build.ps1 -Board kv260 (2026-12-18)
+out_kv260/

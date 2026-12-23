@@ -11,11 +11,14 @@
  * Claude 2026-12-13
  */
 
+#include <linux/clk.h>
 #include <linux/completion.h>
 #include <linux/dma-buf.h>
 #include <linux/dma-mapping.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
+#include <linux/iopoll.h>
+#include <linux/minmax.h>
 #include <linux/miscdevice.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -50,6 +53,10 @@
 #define R2N_STATUS_DONE		BIT(1)
 #define R2N_STATUS_ERROR	BIT(2)
 
+#define R2N_MAX_STRIDE		0xffff0		/* 20-bit stride registers, multiples of 16 */
+#define R2N_MAX_TIMEOUT_MS	2000U		/* a 4096x4096 frame takes ~20 ms */
+#define R2N_ABORT_US		200000		/* for the bursts on the bus to complete after an abort */
+
 struct r2n_dev {
 	struct device *dev;
 	void __iomem *regs;
@@ -57,6 +64,8 @@ struct r2n_dev {
 	struct mutex lock;		/* one conversion at a time */
 	struct completion done;
 	u32 status;
+	bool dead;			/* an abort did not finish: the engine may still be on the bus */
+	u32 clock_hz;			/* engine clock = the unit of R2N_CYCLES, 0: no clock in the device tree */
 };
 
 /*
@@ -99,6 +108,23 @@ static irqreturn_t r2n_irq(int irq, void *data)
 	r->status = st;
 	complete(&r->done);
 	return IRQ_HANDLED;
+}
+
+/*
+ * Stop a run: SOFT_RESET makes the engine stop issuing bursts; the ones already on the bus still complete (AXI has no
+ * cancel), then BUSY drops. Until then it reads and writes the buffers, so they must stay mapped. (RTL before
+ * 2026-12-17 reset at once, BUSY low immediately, with the bus possibly left in the middle of a burst.)
+ */
+static int r2n_abort(struct r2n_dev *r)
+{
+	u32 st;
+	int ret;
+
+	writel(R2N_CTRL_SOFT_RESET, r->regs + R2N_CTRL);
+	ret = readl_poll_timeout(r->regs + R2N_STATUS, st, !(st & R2N_STATUS_BUSY), 100, R2N_ABORT_US);
+	/* after it stopped: errors of the last bursts included */
+	writel(R2N_STATUS_DONE | R2N_STATUS_ERROR, r->regs + R2N_STATUS);
+	return ret;
 }
 
 static void r2n_put(struct r2n_buf *b)
@@ -190,7 +216,7 @@ static int r2n_convert(struct r2n_ctx *x, struct rgba2nv12_convert *c)
 	struct r2n_dev *r = x->r;
 	struct r2n_buf src, dst, dst_uv;
 	struct r2n_buf *uv = &dst;
-	u64 src_end, y_end, uv_end;
+	u64 src_len, y_len, uv_len;
 	dma_addr_t a_src, a_y, a_uv;
 	unsigned long t;
 	u32 ctrl;
@@ -198,11 +224,13 @@ static int r2n_convert(struct r2n_ctx *x, struct rgba2nv12_convert *c)
 
 	if (c->width < 32 || c->width > 4096 || (c->width & 3) || c->height < 2 || c->height > 4096 ||
 	    (c->height & 1) || (c->src_stride & 15) || (c->dst_stride & 15) || c->src_stride < c->width * 4 ||
-	    c->dst_stride < c->width || (c->src_offset & 15) || (c->dst_y_offset & 15) || (c->dst_uv_offset & 15))
+	    c->dst_stride < c->width || (c->src_offset & 15) || (c->dst_y_offset & 15) || (c->dst_uv_offset & 15) ||
+	    c->src_stride > R2N_MAX_STRIDE || c->dst_stride > R2N_MAX_STRIDE || (c->flags & ~RGBA2NV12_FLAG_SWAP_RB))
 		return -EINVAL;
-	src_end = c->src_offset + (u64)(c->height - 1) * c->src_stride + c->width * 4;
-	y_end = c->dst_y_offset + (u64)(c->height - 1) * c->dst_stride + c->width;
-	uv_end = c->dst_uv_offset + (u64)(c->height / 2 - 1) * c->dst_stride + c->width;
+	/* bytes used from each offset (at most 4096 rows of a 20-bit stride: no overflow) */
+	src_len = (u64)(c->height - 1) * c->src_stride + c->width * 4;
+	y_len = (u64)(c->height - 1) * c->dst_stride + c->width;
+	uv_len = (u64)(c->height / 2 - 1) * c->dst_stride + c->width;
 
 	ret = r2n_get(x, c->src_fd, DMA_TO_DEVICE, &src);
 	if (ret)
@@ -210,15 +238,36 @@ static int r2n_convert(struct r2n_ctx *x, struct rgba2nv12_convert *c)
 	ret = r2n_get(x, c->dst_fd, DMA_FROM_DEVICE, &dst);
 	if (ret)
 		goto put_src;
+	/* the same buffer as source and destination: two mappings of one attachment, and the engine reads ahead */
+	if (dst.att == src.att) {
+		ret = -EINVAL;
+		goto put_dst;
+	}
 	if (c->dst_uv_fd >= 0 && c->dst_uv_fd != c->dst_fd) {
 		ret = r2n_get(x, c->dst_uv_fd, DMA_FROM_DEVICE, &dst_uv);
 		if (ret)
 			goto put_dst;
-		uv = &dst_uv;
+		if (dst_uv.att == dst.att) {
+			/* another fd of the Y buffer: one mapping is enough */
+			r2n_put(&dst_uv);
+		} else if (dst_uv.att == src.att) {
+			ret = -EINVAL;
+			r2n_put(&dst_uv);
+			goto put_dst;
+		} else {
+			uv = &dst_uv;
+		}
 	}
-	if (src_end > src.len || y_end > dst.len || uv_end > uv->len) {
-		dev_dbg(r->dev, "buffer not contiguous or too small: %llu/%zu %llu/%zu %llu/%zu\n",
-			src_end, src.len, y_end, dst.len, uv_end, uv->len);
+	/*
+	 * Offset first, then the length against what is left: the offsets are 64-bit values from user space, and a sum
+	 * that wraps would pass a plain "end > len" test and point the engine outside the buffer.
+	 */
+	if (c->src_offset > src.len || src_len > src.len - c->src_offset ||
+	    c->dst_y_offset > dst.len || y_len > dst.len - c->dst_y_offset ||
+	    c->dst_uv_offset > uv->len || uv_len > uv->len - c->dst_uv_offset) {
+		dev_dbg(r->dev, "buffer not contiguous or too small: %llu+%llu/%zu %llu+%llu/%zu %llu+%llu/%zu\n",
+			c->src_offset, src_len, src.len, c->dst_y_offset, y_len, dst.len,
+			c->dst_uv_offset, uv_len, uv->len);
 		ret = -EINVAL;
 		goto put_uv;
 	}
@@ -227,6 +276,10 @@ static int r2n_convert(struct r2n_ctx *x, struct rgba2nv12_convert *c)
 	a_uv = uv->addr + c->dst_uv_offset;
 
 	mutex_lock(&r->lock);
+	if (r->dead) {
+		ret = -EIO;
+		goto unlock;
+	}
 	reinit_completion(&r->done);
 	writel(c->width, r->regs + R2N_WIDTH);
 	writel(c->height, r->regs + R2N_HEIGHT);
@@ -241,19 +294,32 @@ static int r2n_convert(struct r2n_ctx *x, struct rgba2nv12_convert *c)
 	ctrl = R2N_CTRL_IRQ_EN | ((c->flags & RGBA2NV12_FLAG_SWAP_RB) ? R2N_CTRL_SWAP_RB : 0);
 	writel(ctrl | R2N_CTRL_START, r->regs + R2N_CTRL);
 
-	t = wait_for_completion_timeout(&r->done, msecs_to_jiffies(c->timeout_ms ? c->timeout_ms : 100));
+	t = wait_for_completion_timeout(&r->done, msecs_to_jiffies(clamp(c->timeout_ms ? c->timeout_ms : 100,
+									 1U, R2N_MAX_TIMEOUT_MS)));
 	if (!t) {
-		/* the engine may still own the buffers: reset it (stops issuing, the bus drains) before unmapping */
+		/* the engine still owns the buffers until its bursts on the bus are through: abort, wait, then unmap */
 		dev_err(r->dev, "timeout, status 0x%08x\n", readl(r->regs + R2N_STATUS));
-		writel(R2N_CTRL_SOFT_RESET, r->regs + R2N_CTRL);
-		writel(R2N_STATUS_DONE | R2N_STATUS_ERROR, r->regs + R2N_STATUS);
+		if (r2n_abort(r)) {
+			/*
+			 * It still runs on these buffers (hung bus): they get a reference that is never dropped, so
+			 * their memory is never handed to anyone else (leaked on purpose), and the device takes no
+			 * more work.
+			 */
+			dev_err(r->dev, "engine does not stop, status 0x%08x: disabled\n", readl(r->regs + R2N_STATUS));
+			r->dead = true;
+			get_dma_buf(src.att->dmabuf);
+			get_dma_buf(dst.att->dmabuf);
+			if (uv == &dst_uv)
+				get_dma_buf(dst_uv.att->dmabuf);
+		}
 		ret = -ETIMEDOUT;
 	} else if (r->status & R2N_STATUS_ERROR) {
-		dev_err(r->dev, "AXI error, status 0x%08x\n", r->status);
+		dev_err(r->dev, "engine error (AXI response or geometry), status 0x%08x\n", r->status);
 		ret = -EIO;
 	} else {
 		c->cycles = readl(r->regs + R2N_CYCLES);
 	}
+unlock:
 	mutex_unlock(&r->lock);
 
 put_uv:
@@ -272,6 +338,11 @@ static long r2n_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 	struct rgba2nv12_convert c;
 	int ret;
 
+	if (cmd == RGBA2NV12_IOC_INFO) {
+		struct rgba2nv12_info info = { .id = R2N_ID_VALUE, .clock_hz = x->r->clock_hz };
+
+		return copy_to_user((void __user *)arg, &info, sizeof(info)) ? -EFAULT : 0;
+	}
 	if (cmd != RGBA2NV12_IOC_CONVERT)
 		return -ENOTTY;
 	if (copy_from_user(&c, (void __user *)arg, sizeof(c)))
@@ -323,6 +394,7 @@ static const struct file_operations r2n_fops = {
 static int r2n_probe(struct platform_device *pdev)
 {
 	struct r2n_dev *r;
+	struct clk *clk;
 	u32 id;
 	int irq, ret;
 
@@ -332,6 +404,15 @@ static int r2n_probe(struct platform_device *pdev)
 	r->dev = &pdev->dev;
 	mutex_init(&r->lock);
 	init_completion(&r->done);
+
+	/*
+	 * The PL AXI clock, when the device tree names it: kept on by this driver too (without it the clock stays on
+	 * only as long as another consumer of the PL clock does, and a register access without clock hangs the bus)
+	 */
+	clk = devm_clk_get_optional_enabled(&pdev->dev, NULL);
+	if (IS_ERR(clk))
+		return dev_err_probe(&pdev->dev, PTR_ERR(clk), "clock\n");
+	r->clock_hz = clk ? clk_get_rate(clk) : 0;
 
 	r->regs = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(r->regs))
@@ -344,9 +425,10 @@ static int r2n_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	/* idle state: no run, nothing pending */
-	writel(R2N_CTRL_SOFT_RESET, r->regs + R2N_CTRL);
-	writel(R2N_STATUS_DONE | R2N_STATUS_ERROR, r->regs + R2N_STATUS);
+	/* idle state: no run (one left by a previous kernel is stopped), nothing pending */
+	ret = r2n_abort(r);
+	if (ret)
+		return dev_err_probe(&pdev->dev, ret, "engine busy, status 0x%08x\n", readl(r->regs + R2N_STATUS));
 
 	irq = platform_get_irq(pdev, 0);
 	if (irq < 0)
@@ -363,7 +445,7 @@ static int r2n_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 	platform_set_drvdata(pdev, r);
-	dev_info(&pdev->dev, "RGBA -> NV12 engine, irq %d\n", irq);
+	dev_info(&pdev->dev, "RGBA -> NV12 engine, irq %d, clock %u Hz\n", irq, r->clock_hz);
 	return 0;
 }
 
@@ -386,6 +468,8 @@ static struct platform_driver r2n_driver = {
 	.driver = {
 		.name = "rgba2nv12",
 		.of_match_table = r2n_of_match,
+		/* open files use the device data and registers: no unbind through sysfs */
+		.suppress_bind_attrs = true,
 	},
 };
 module_platform_driver(r2n_driver);

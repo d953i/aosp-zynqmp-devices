@@ -1,0 +1,48 @@
+Subject: drm: xlnx: zynqmp_dp: retry the EDID read after a hot plug
+
+Right after a hot plug some monitors answer the I2C-over-AUX EDID reads with AUX DEFER / I2C NACK for a few
+hundred ms to seconds. On the KV260 with an LG FHD monitor (0.3-2 s) the probe that the hot plug event starts came ~0.2 s after HPD,
+got no EDID, and the connector the no-EDID fallback modes: Android ran the monitor at 640x480, and nothing read
+the EDID again (the connector status did not change after that). Booting with the monitor attached worked.
+
+Retry the read while HPD is high, 100 ms apart, up to 5 s; one info line when retries were needed.
+
+--- a/drivers/gpu/drm/xlnx/zynqmp_dp.c
++++ b/drivers/gpu/drm/xlnx/zynqmp_dp.c
+@@ -1729,12 +1729,35 @@
+ 	return __zynqmp_dp_bridge_detect(dp);
+ }
+ 
++/*
++ * EDID read retries while HPD is high (100 ms apart, 5 s in all): right after a hot plug some monitors answer the
++ * I2C-over-AUX EDID reads with AUX DEFER / I2C NACK for up to a few seconds (KV260 + LG FHD monitor: 0.3-2 s from
++ * HPD). The probe that the hot plug event starts then got no EDID, the connector the no-EDID fallback modes
++ * (640x480 ... 1024x768) and the display ran at 640x480; nothing read the EDID again, as the connector status
++ * did not change after that.
++ */
++#define ZYNQMP_DP_EDID_RETRIES				50
++
+ static const struct drm_edid *zynqmp_dp_bridge_edid_read(struct drm_bridge *bridge,
+ 							 struct drm_connector *connector)
+ {
+ 	struct zynqmp_dp *dp = bridge_to_dp(bridge);
++	const struct drm_edid *drm_edid;
++	unsigned int i;
++
++	/* Off 2026-12-19 (retries after a hot plug): return drm_edid_read_ddc(connector, &dp->aux.ddc); */
++	for (i = 0; ; i++) {
++		drm_edid = drm_edid_read_ddc(connector, &dp->aux.ddc);
++		if (drm_edid || i == ZYNQMP_DP_EDID_RETRIES ||
++		    !(zynqmp_dp_read(dp, ZYNQMP_DP_INTERRUPT_SIGNAL_STATE) &
++		      ZYNQMP_DP_INTERRUPT_SIGNAL_STATE_HPD))
++			break;
++		msleep(100);
++	}
++	if (i)
++		dev_info(dp->dev, "EDID %s after %u retries\n", drm_edid ? "read" : "not read", i);
+ 
+-	return drm_edid_read_ddc(connector, &dp->aux.ddc);
++	return drm_edid;
+ }
+ 
+ static u32 *zynqmp_dp_bridge_default_bus_fmts(unsigned int *num_input_fmts)

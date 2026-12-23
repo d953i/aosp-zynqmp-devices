@@ -2,7 +2,7 @@
 
 | File | Design | Size | sha256 |
 |---|---|---|---|
-| `zcu104_vcu.bit` | zcu104_vcu (configuration `zcu104_vcu`): VCU, 8-plane PL display compositor, RGBA->NV12 converter, 333 MHz PL, no PL pins, no PL DDR | 7,793,809 bytes | `1d4b8ba2c09b738a59f1a6fb15217b411416626488cc684b28446d34d6775bc8` |
+| `zcu104_vcu.bit` | zcu104_vcu (configuration `zcu104_vcu`): VCU, 8-plane PL display compositor (2026-12-21: every plane also takes NV12 / NV16 / YUYV-family YUV; smaller compositor), RGBA->NV12 converter (2026-12-22: smaller, on S_AXI_LPD; no SmartConnect to the DDR), 333 MHz PL, no PL pins, no PL DDR; WNS +0.173122 ns | 7,272,833 bytes | `9e3cb5c6ac404e509f8f7c6909374d6460675eb5d46c94c9b842332de26da3cc` |
 
 Built with Vivado 2025.2 for the XCZU7EV-2-FFVC1156 of the ZCU104; timing met. It is the same bitstream as the
 one inside `bootfw/xsa/zcu104_vcu.xsa` (the release checks that).

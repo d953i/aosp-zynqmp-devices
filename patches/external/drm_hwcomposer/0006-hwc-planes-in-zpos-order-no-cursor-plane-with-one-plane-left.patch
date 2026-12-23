@@ -1,0 +1,62 @@
+Subject: hwc: planes in immutable zpos order; no cursor plane with one plane left
+
+- DrmDisplayPipeline::GetUsablePlanes: the layer to plane joining plan gives the planes to the layers from the
+  bottom up in list order, primary plane first. On the ZynqMP DPSUB the primary (graphics) plane is the top one
+  (immutable zpos 1) and the video overlay plane the bottom one (zpos 0): when every plane has an immutable zpos,
+  order the list by it (stable sort; the PL compositor's planes are already in zpos order).
+- GenericCompositionPlanner::GetExtraClientRange: reserve a plane for the pointer only with two planes or more
+  left. With one, the pointer took the last plane and every other layer, the full screen app included, went to
+  the GPU; the small pointer is cheaper in the client target.
+
+Together with kernel 0055: on the KV260 (two plane DPSUB) the app is scanned out from the video plane and only the
+status bar, taskbar and pointer are GPU composed (and reused while they don't change).
+diff --git a/compositor/GenericCompositionPlanner.cpp b/compositor/GenericCompositionPlanner.cpp
+index dbbd02a..36930aa 100644
+--- a/compositor/GenericCompositionPlanner.cpp
++++ b/compositor/GenericCompositionPlanner.cpp
+@@ -235,7 +235,11 @@ std::tuple<size_t, size_t> GenericCompositionPlanner::GetExtraClientRange(
+ 
+   // If the cursor plane isn't being used, and the cursor layer isn't already
+   // in the client range, reserve a plane for it to be device composited.
+-  if (!use_cursor_plane && avail_planes > 0 && layers_size > 0 &&
++  // Only with two planes or more left: with one, the pointer would take the last plane and send every other layer
++  // (the full screen app) to the GPU; the small pointer is cheaper in the client target (two plane display, ZynqMP
++  // DPSUB).
++  // Off 2026-12-19: if (!use_cursor_plane && avail_planes > 0 && layers_size > 0 &&
++  if (!use_cursor_plane && avail_planes > 1 && layers_size > 0 &&
+       client_start + client_size < layers_size &&
+       layers.back()->GetSfType() == CompositionType::kCursor) {
+     avail_planes--;
+diff --git a/drm/DrmDisplayPipeline.cpp b/drm/DrmDisplayPipeline.cpp
+index 50afbd6..2133f58 100644
+--- a/drm/DrmDisplayPipeline.cpp
++++ b/drm/DrmDisplayPipeline.cpp
+@@ -18,6 +18,7 @@
+ 
+ #include <xf86drmMode.h>
+ 
++#include <algorithm>
+ #include <memory>
+ #include <vector>
+ 
+@@ -171,6 +172,20 @@ auto DrmDisplayPipeline::GetUsablePlanes() const -> UsablePlanes {
+     }
+   }
+ 
++  // The layer to plane joining plan gives the planes to the layers from the bottom up, in this order. The primary
++  // plane is not the bottom one on every device: on the ZynqMP DPSUB the primary (graphics) plane has the immutable
++  // zpos 1, above the video overlay plane with zpos 0. When every plane has an immutable zpos, order by it, so the
++  // order matches what the hardware blends (stable: the same order where the zpos values are equal).
++  const bool all_immutable = std::all_of(planes.begin(), planes.end(), [](const auto &p) {
++    const auto &z = p->Get()->GetZPosProperty();
++    return z && z.IsImmutable() && z.GetValue().has_value();
++  });
++  if (all_immutable) {
++    std::stable_sort(planes.begin(), planes.end(), [](const auto &a, const auto &b) {
++      return a->Get()->GetZPosProperty().GetValue().value() < b->Get()->GetZPosProperty().GetValue().value();
++    });
++  }
++
+   return pair;
+ }
+ 

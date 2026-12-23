@@ -42,6 +42,9 @@ struct ddcci_bl {
 	struct delayed_work set_work;
 	struct delayed_work query_work;	/* reads the monitor's value when the probe could not */
 	int query_left;
+	int mon_max;			/* the monitor's VCP 0x10 maximum, 0: not known yet (taken as the backlight's) */
+	bool user_set;			/* a brightness was written: the monitor's own value no longer counts */
+	bool removing;			/* the works no longer queue each other */
 	unsigned long last_msg;		/* jiffies of the last message */
 	unsigned int gap_ms;		/* time the last message needs before the next one */
 	int pending;			/* brightness to send, -1: none */
@@ -49,6 +52,27 @@ struct ddcci_bl {
 
 #define DDCCI_DEFAULT_MAX	100	/* MCCS luminance range of practically every monitor */
 #define DDCCI_QUERY_TRIES	60	/* background queries, one per second */
+#define DDCCI_VERIFY_TRIES	3	/* queries after a brightness write (range check, see ddcci_query_work) */
+#define DDCCI_VERIFY_MS		2000	/* quiet time after the last write before that query */
+
+/*
+ * The backlight's range is fixed when it is registered, the monitor's can differ (a monitor that did not answer at
+ * probe, or another monitor plugged in later): values are scaled between the two.
+ */
+static int ddcci_to_mon(struct ddcci_bl *d, int v)
+{
+	int bl_max = d->bl->props.max_brightness;
+
+	return d->mon_max && d->mon_max != bl_max ? DIV_ROUND_CLOSEST(v * d->mon_max, bl_max) : v;
+}
+
+static int ddcci_from_mon(struct ddcci_bl *d, int v)
+{
+	int bl_max = d->bl->props.max_brightness;
+
+	v = d->mon_max && d->mon_max != bl_max ? DIV_ROUND_CLOSEST(v * bl_max, d->mon_max) : v;
+	return min(v, bl_max);
+}
 
 static void ddcci_wait_gap(struct ddcci_bl *d)
 {
@@ -131,9 +155,14 @@ static void ddcci_set_work(struct work_struct *work)
 	value = d->pending;
 	d->pending = -1;
 	if (value >= 0) {
-		ret = ddcci_set_vcp(d, VCP_LUMINANCE, value);
+		ret = ddcci_set_vcp(d, VCP_LUMINANCE, ddcci_to_mon(d, value));
 		if (ret)
 			dev_warn_ratelimited(&d->client->dev, "set brightness %d: %d\n", value, ret);
+		/* once the writes stop: check the monitor's range (it may be another monitor by now) */
+		if (!d->removing) {
+			d->query_left = DDCCI_VERIFY_TRIES;
+			mod_delayed_work(system_wq, &d->query_work, msecs_to_jiffies(DDCCI_VERIFY_MS));
+		}
 	}
 	mutex_unlock(&d->lock);
 }
@@ -147,6 +176,7 @@ static int ddcci_bl_update_status(struct backlight_device *bl)
 		return 0;
 	mutex_lock(&d->lock);
 	d->pending = backlight_get_brightness(bl);
+	d->user_set = true;
 	mutex_unlock(&d->lock);
 	/* coalesce: the work sends the latest value, DDCCI_GAP_MS after the previous message */
 	mod_delayed_work(system_wq, &d->set_work, msecs_to_jiffies(DDCCI_GAP_MS));
@@ -161,28 +191,46 @@ static const struct backlight_ops ddcci_bl_ops = {
  * At early boot the DP link (and the monitor's DDC/CI) may not answer yet, but drm_hwcomposer looks for backlights
  * only once, when the display comes up: the device is registered with the MCCS default range right away and the
  * monitor's real value is read here, once it answers (seen on the ZCU104: one boot answered at probe, the next not).
+ * It also runs a while after every brightness write: the adapter stays when the monitor is unplugged, so another
+ * monitor with another luminance range (not 0-100) is only found by asking. When the range changed, the values are
+ * scaled from then on and the brightness is sent again in the new scale.
  */
 static void ddcci_query_work(struct work_struct *work)
 {
 	struct ddcci_bl *d = container_of(to_delayed_work(work), struct ddcci_bl, query_work);
 	int max = 0, cur = 0, ret;
+	bool user_set, changed = false;
 
 	mutex_lock(&d->lock);
 	ret = ddcci_get_vcp(d, VCP_LUMINANCE, &max, &cur);
-	mutex_unlock(&d->lock);
+	user_set = d->user_set;
 	if (!ret && max > 0) {
-		if (max != d->bl->props.max_brightness)
-			dev_warn(&d->client->dev, "monitor luminance range 0-%d, using 0-%d\n", max,
+		changed = max != (d->mon_max ?: d->bl->props.max_brightness);
+		d->mon_max = max;
+		if (!user_set) {
+			/* the monitor's own value, until a brightness is written */
+			d->bl->props.brightness = ddcci_from_mon(d, cur);
+		} else if (changed && d->pending < 0 && !d->removing) {
+			d->pending = backlight_get_brightness(d->bl);
+			mod_delayed_work(system_wq, &d->set_work, msecs_to_jiffies(DDCCI_GAP_MS));
+		}
+	}
+	if (d->removing)
+		ret = -ESHUTDOWN;	/* and no retry below */
+	mutex_unlock(&d->lock);
+	if (ret == -ESHUTDOWN)
+		return;
+	if (!ret && max > 0) {
+		if (changed)
+			dev_info(&d->client->dev, "monitor luminance range 0-%d (backlight 0-%d, scaled)\n", max,
 				 d->bl->props.max_brightness);
-		/* a brightness set meanwhile wins over the monitor's own value */
-		if (d->pending < 0 && cur <= d->bl->props.max_brightness)
-			d->bl->props.brightness = cur;
-		dev_info(&d->client->dev, "DDC/CI answers: brightness %d of %d\n", cur, max);
+		if (!user_set)
+			dev_info(&d->client->dev, "DDC/CI answers: brightness %d of %d\n", cur, max);
 		return;
 	}
 	if (--d->query_left > 0)
 		schedule_delayed_work(&d->query_work, HZ);
-	else
+	else if (!user_set)
 		dev_warn(&d->client->dev, "monitor never answered DDC/CI luminance queries (%d)\n", ret);
 }
 
@@ -217,14 +265,16 @@ static int ddcci_bl_probe(struct i2c_client *client)
 	if (!ret && max > 0) {
 		props.max_brightness = max;
 		props.brightness = min(cur, max);
+		d->mon_max = max;
 	} else {
 		props.max_brightness = DDCCI_DEFAULT_MAX;
 		props.brightness = DDCCI_DEFAULT_MAX;
 	}
-	d->bl = devm_backlight_device_register(&client->dev, "ddcci-dp", &client->dev, d, &ddcci_bl_ops, &props);
+	/* not devm: remove() must unregister it before it cancels the works (update_status queues set_work) */
+	i2c_set_clientdata(client, d);
+	d->bl = backlight_device_register("ddcci-dp", &client->dev, d, &ddcci_bl_ops, &props);
 	if (IS_ERR(d->bl))
 		return PTR_ERR(d->bl);
-	i2c_set_clientdata(client, d);
 	if (!ret && max > 0) {
 		dev_info(&client->dev, "DDC/CI backlight on %s: brightness %d of %d\n", client->adapter->name, cur, max);
 	} else {
@@ -240,10 +290,18 @@ static void ddcci_bl_remove(struct i2c_client *client)
 {
 	struct ddcci_bl *d = i2c_get_clientdata(client);
 
-	if (d) {
-		cancel_delayed_work_sync(&d->query_work);
-		cancel_delayed_work_sync(&d->set_work);
-	}
+	/*
+	 * The backlight first: once it is gone no update_status can queue set_work again, so the works are really
+	 * stopped before devm frees d (with a devm backlight a brightness write between the cancel and the devm
+	 * unregister left set_work running on freed memory).
+	 */
+	backlight_device_unregister(d->bl);
+	/* the two works queue each other: stop that first, then one pass over each is enough */
+	mutex_lock(&d->lock);
+	d->removing = true;
+	mutex_unlock(&d->lock);
+	cancel_delayed_work_sync(&d->query_work);
+	cancel_delayed_work_sync(&d->set_work);
 }
 
 static const struct i2c_device_id ddcci_bl_id[] = {

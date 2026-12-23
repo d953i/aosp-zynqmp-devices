@@ -1,0 +1,119 @@
+Subject: drm: xlnx: zynqmp_dpsub: two plane composition for Android
+
+drm_hwcomposer on the KV260 (stock DPSUB, no PL compositor) sent every layer to client composition: the GPU
+(Mali-400) composed the whole 720p screen every frame, as well as drawing the apps, and missed present deadlines
+with a monitor (443 per 15 s Settings scroll vs 149 on the ZCU104 with its 8 plane PL compositor).
+
+- Video layer (bottom, zpos 0): also ABGR8888/ARGB8888, alpha ignored (same buffer format as XBGR/XRGB8888).
+  Nothing is under it but the background colour; Android apps draw into ABGR8888 buffers.
+- Graphics layer (top, zpos 1): per-pixel alpha when the plane alpha is opaque, its format has alpha and the
+  video layer shows a buffer; global alpha (plane "alpha" property) as before otherwise. Set from both planes'
+  states on every plane update/disable (zynqmp_dpsub_plane_update_blend), old calls commented out.
+
+With drm_hwcomposer 0006 the full screen app goes on the video layer and the status bar, taskbar and pointer on
+the graphics layer (client target). The DPSUB blends non-premultiplied: semi-transparent pixels of the
+premultiplied client target come out a little darker (edges of text and icons over the app).
+diff --git a/drivers/gpu/drm/xlnx/zynqmp_disp.c b/drivers/gpu/drm/xlnx/zynqmp_disp.c
+index 80d1e499a..aa01c63ba 100644
+--- a/drivers/gpu/drm/xlnx/zynqmp_disp.c
++++ b/drivers/gpu/drm/xlnx/zynqmp_disp.c
+@@ -267,6 +267,23 @@ static const struct zynqmp_disp_format avbuf_vid_fmts[] = {
+ 		.buf_fmt	= ZYNQMP_DISP_AV_BUF_FMT_NL_VID_RGBA8880,
+ 		.swap		= true,
+ 		.sf		= scaling_factors_888,
++	}, {
++		/*
++		 * 32-bit formats with alpha, alpha ignored: the video layer is
++		 * the bottom one, with only the background colour under it.
++		 * Android apps draw into ABGR8888 buffers; without these the
++		 * composer can't scan an app out on this layer and the GPU has
++		 * to compose the whole screen every frame.
++		 */
++		.drm_fmt	= DRM_FORMAT_ABGR8888,
++		.buf_fmt	= ZYNQMP_DISP_AV_BUF_FMT_NL_VID_RGBA8880,
++		.swap		= false,
++		.sf		= scaling_factors_888,
++	}, {
++		.drm_fmt	= DRM_FORMAT_ARGB8888,
++		.buf_fmt	= ZYNQMP_DISP_AV_BUF_FMT_NL_VID_RGBA8880,
++		.swap		= true,
++		.sf		= scaling_factors_888,
+ 	}, {
+ 		.drm_fmt	= DRM_FORMAT_XBGR2101010,
+ 		.buf_fmt	= ZYNQMP_DISP_AV_BUF_FMT_NL_VID_RGB888_10,
+diff --git a/drivers/gpu/drm/xlnx/zynqmp_kms.c b/drivers/gpu/drm/xlnx/zynqmp_kms.c
+index 2bee0a227..6b79ce0b4 100644
+--- a/drivers/gpu/drm/xlnx/zynqmp_kms.c
++++ b/drivers/gpu/drm/xlnx/zynqmp_kms.c
+@@ -72,6 +72,35 @@ static int zynqmp_dpsub_plane_atomic_check(struct drm_plane *plane,
+ 						   false, false);
+ }
+ 
++/*
++ * Blending of the graphics layer over the video layer. The global alpha (the
++ * plane "alpha" property) as before, except for an opaque plane alpha with a
++ * format that has alpha while the video layer shows a buffer: then the alpha
++ * of each graphics pixel, so a composer can put the full screen app on the
++ * video layer and the status bar, taskbar and pointer over it on the graphics
++ * layer. The DPSUB blends non-premultiplied: semi-transparent pixels of a
++ * premultiplied buffer come out a little darker (edges of text and icons).
++ */
++static void zynqmp_dpsub_plane_update_blend(struct zynqmp_dpsub *dpsub)
++{
++	struct drm_plane_state *gfx =
++		dpsub->drm->planes[ZYNQMP_DPSUB_LAYER_GFX].state;
++	struct drm_plane_state *vid =
++		dpsub->drm->planes[ZYNQMP_DPSUB_LAYER_VID].state;
++	bool per_pixel;
++
++	if (!gfx || !gfx->fb) {
++		zynqmp_disp_blend_set_global_alpha(dpsub->disp, false,
++						   gfx ? gfx->alpha >> 8 : 0xff);
++		return;
++	}
++
++	per_pixel = gfx->alpha == DRM_BLEND_ALPHA_OPAQUE &&
++		    gfx->fb->format->has_alpha && vid && vid->fb && vid->crtc;
++	zynqmp_disp_blend_set_global_alpha(dpsub->disp, !per_pixel,
++					   gfx->alpha >> 8);
++}
++
+ static void zynqmp_dpsub_plane_atomic_disable(struct drm_plane *plane,
+ 					      struct drm_atomic_state *state)
+ {
+@@ -85,9 +114,14 @@ static void zynqmp_dpsub_plane_atomic_disable(struct drm_plane *plane,
+ 
+ 	zynqmp_disp_layer_disable(layer);
+ 
+-	if (plane->index == ZYNQMP_DPSUB_LAYER_GFX)
+-		zynqmp_disp_blend_set_global_alpha(dpsub->disp, false,
+-						   plane->state->alpha >> 8);
++	/*
++	 * Off 2026-12-19: blending from both planes' states, see
++	 * zynqmp_dpsub_plane_update_blend().
++	 * if (plane->index == ZYNQMP_DPSUB_LAYER_GFX)
++	 *	zynqmp_disp_blend_set_global_alpha(dpsub->disp, false,
++	 *					   plane->state->alpha >> 8);
++	 */
++	zynqmp_dpsub_plane_update_blend(dpsub);
+ }
+ 
+ static void zynqmp_dpsub_plane_atomic_update(struct drm_plane *plane,
+@@ -117,9 +151,14 @@ static void zynqmp_dpsub_plane_atomic_update(struct drm_plane *plane,
+ 
+ 	zynqmp_disp_layer_update(layer, new_state);
+ 
+-	if (plane->index == ZYNQMP_DPSUB_LAYER_GFX)
+-		zynqmp_disp_blend_set_global_alpha(dpsub->disp, true,
+-						   plane->state->alpha >> 8);
++	/*
++	 * Off 2026-12-19: per-pixel alpha when it applies, see
++	 * zynqmp_dpsub_plane_update_blend().
++	 * if (plane->index == ZYNQMP_DPSUB_LAYER_GFX)
++	 *	zynqmp_disp_blend_set_global_alpha(dpsub->disp, true,
++	 *					   plane->state->alpha >> 8);
++	 */
++	zynqmp_dpsub_plane_update_blend(dpsub);
+ 
+ 	/*
+ 	 * Unconditionally enable the layer, as it may have been disabled

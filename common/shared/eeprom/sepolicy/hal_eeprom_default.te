@@ -11,8 +11,11 @@ type hal_eeprom_service, hal_service_type, service_manager_type;
 typeattribute hal_eeprom_default halserverdomain;
 binder_use(hal_eeprom_default)
 add_service(hal_eeprom_default, hal_eeprom_service)
-allow platform_app hal_eeprom_service:service_manager find;
-allow platform_app hal_eeprom_default:binder { call transfer };
+# Off 2026-12-18: an app targeting SDK 36 runs as platform_app_36, not platform_app
+#allow platform_app hal_eeprom_service:service_manager find;
+#allow platform_app hal_eeprom_default:binder { call transfer };
+allow platform_app_all hal_eeprom_service:service_manager find;
+allow platform_app_all hal_eeprom_default:binder { call transfer };
 
 # /sys/bus/i2c/devices/<bus>-<addr>/{eeprom,name} (genfs_contexts)
 type sysfs_board_eeprom, sysfs_type, fs_type;

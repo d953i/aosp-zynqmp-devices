@@ -57,7 +57,7 @@ KV260 runs the same Android and kernel.
     - Everything in this README except HDMI output and input (those are `zcu104_trd`)
     - VCU H.264 encoder and H.264/HEVC decoder in MediaCodec (zero-copy; decoder only takes contiguous buffers it
       can address)
-    - PL 8-plane display compositor
+    - PL 8-plane display compositor (RGB and YUV planes)
     - PL RGBA->NV12 converter
     - USB webcams as Android cameras (external camera HAL, SELinux enforcing)
     - Settings > About shows the loaded bitstream: "ZCU104 · Bitstream: VCU, built ..."
@@ -129,7 +129,9 @@ The PL design (`scripts/zcu104_pl.conf`, prebuilt `bootfw/xsa/zcu104_vcu.xsa`) u
 
 - **8-plane display compositor** (DRM device `pl-compositor`, live input of the PS DisplayPort): drm_hwcomposer puts
   the Android layers on hardware planes, so the Mali-400 no longer composes the screen (wallpaper, launcher, apps and
-  video on their own planes).
+  video on their own planes). The planes take RGB and YUV (NV12, NV16, YUYV...): the VCU decoder's frames go to the
+  screen without the GPU when the video is shown at its own size (720p on a 1280x720 screen). The planes do not scale:
+  a scaled video still goes through the GPU.
 - **RGBA->NV12 converter** (`/dev/rgba2nv12`): turns the screen into the VCU encoder's input in under 1 ms per 720p
   frame, instead of a GPU pass per frame.
 - **VCU** (Allegro DVT encoder + AMD al5d decoder), its firmware in the image.

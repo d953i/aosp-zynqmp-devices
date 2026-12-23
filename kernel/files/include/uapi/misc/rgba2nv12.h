@@ -24,10 +24,18 @@ struct rgba2nv12_convert {
 	__u32 height;		/* rows, even, 2..4096 */
 	__u32 src_stride;	/* bytes, multiple of 16 */
 	__u32 dst_stride;	/* bytes, multiple of 16, Y and UV planes */
-	__u32 timeout_ms;	/* 0: 100 ms */
-	__u32 cycles;		/* out: engine clock cycles (250 MHz) */
+	__u32 timeout_ms;	/* 0: 100 ms; at most 2000 */
+	__u32 cycles;		/* out: engine clock cycles of the run (rgba2nv12_info.clock_hz) */
+};
+
+struct rgba2nv12_info {
+	__u32 id;		/* the engine's ID register (0x52324e01) */
+	__u32 clock_hz;		/* engine clock (the PL AXI clock: 333 MHz in zcu104_vcu); */
+				/* 0: not in the device tree */
+	__u32 reserved[6];
 };
 
 #define RGBA2NV12_IOC_CONVERT	_IOWR('R', 0x01, struct rgba2nv12_convert)
+#define RGBA2NV12_IOC_INFO	_IOR('R', 0x02, struct rgba2nv12_info)	/* -ENOTTY in kernels before 2026-12-17 */
 
 #endif

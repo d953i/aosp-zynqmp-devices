@@ -118,8 +118,15 @@ static int rpmsg_endpoint_cb(struct rpmsg_endpoint *ept, void *data, size_t len,
 	}
 
 	if (len == 4 && memcmp(data, "info", 4) == 0) {
+		/* 2026-12-18: board name from the build (build.ps1 -Board kv260 sets RPU_BOARD_KV260) */
 		n = snprintf(reply, sizeof(reply),
-			     "zcu104-rpu fw=%s core=%u openamp=%s libmetal=%s uptime_ms=%lu msgs=%lu bytes=%llu",
+			     /* "zcu104-rpu fw=%s core=%u openamp=%s libmetal=%s uptime_ms=%lu msgs=%lu bytes=%llu", */
+#ifdef RPU_BOARD_KV260
+			     "kv260-rpu fw=%s core=%u"
+#else
+			     "zcu104-rpu fw=%s core=%u"
+#endif
+			     " openamp=%s libmetal=%s uptime_ms=%lu msgs=%lu bytes=%llu",
 			     RPU_FW_VERSION, (unsigned)XPAR_CPU_ID, openamp_version(), metal_ver(),
 			     (unsigned long)uptime_ms(), (unsigned long)msg_count,
 			     (unsigned long long)byte_count);

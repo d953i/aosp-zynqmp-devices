@@ -6,3 +6,7 @@
 genfscon sysfs /devices/platform/axi/ff030000.i2c/i2c-0/i2c-1/1-0054 u:object_r:sysfs_board_eeprom:s0
 genfscon sysfs /devices/platform/axi/ff030000.i2c/i2c-0/i2c-2/2-0054 u:object_r:sysfs_board_eeprom:s0
 genfscon sysfs /devices/platform/axi/ff030000.i2c/i2c-0/i2c-3/3-0054 u:object_r:sysfs_board_eeprom:s0
+# KV260 (2026-12-18): the K26 SOM EEPROM (0x50) and the carrier's (0x51), 24c64 with IPMI FRU data, on PS I2C1 without
+# a mux (i2c-1). The HAL takes the SOM's (lowest bus and address: board name, serial number, MAC address).
+genfscon sysfs /devices/platform/axi/ff030000.i2c/i2c-1/1-0050 u:object_r:sysfs_board_eeprom:s0
+genfscon sysfs /devices/platform/axi/ff030000.i2c/i2c-1/1-0051 u:object_r:sysfs_board_eeprom:s0

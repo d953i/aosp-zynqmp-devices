@@ -100,7 +100,7 @@ instead), IMPLEMENTATION_DEFINED after the mapping shows an RGB layout. vendor.v
      VideoPixelFormat mOutFormat = VideoPixelFormat::UNKNOWN;
 --- a/common/include/v4l2_codec2/common/PlYuvConverter.h
 +++ b/common/include/v4l2_codec2/common/PlYuvConverter.h
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,57 @@
 +// Copyright 2026 AMD ZynqMP AOSP port. Use of this source code is governed by a BSD-style license that can
 +// be found in the LICENSE file.
 +
@@ -151,6 +151,7 @@ instead), IMPLEMENTATION_DEFINED after the mapping shows an RGB layout. vendor.v
 +    bool mLoggedFormat = false;
 +    int mFailures = 0;
 +    uint64_t mFrames = 0;
++    uint32_t mClockHz = 250000000;  // engine clock (cycle counts), from the driver; default: older kernels
 +    std::map<const void*, OutputLayout> mOutputs;  // by output block (the converter's own pool)
 +};
 +
@@ -159,7 +160,7 @@ instead), IMPLEMENTATION_DEFINED after the mapping shows an RGB layout. vendor.v
 +#endif  // ANDROID_V4L2_CODEC2_COMMON_PL_YUV_CONVERTER_H
 --- a/common/PlYuvConverter.cpp
 +++ b/common/PlYuvConverter.cpp
-@@ -0,0 +1,187 @@
+@@ -0,0 +1,198 @@
 +// Copyright 2026 AMD ZynqMP AOSP port. Use of this source code is governed by a BSD-style license that can
 +// be found in the LICENSE file.
 +
@@ -205,10 +206,15 @@ instead), IMPLEMENTATION_DEFINED after the mapping shows an RGB layout. vendor.v
 +    __u32 cycles;
 +};
 +#define RGBA2NV12_IOC_CONVERT _IOWR('R', 0x01, struct rgba2nv12_convert)
++struct rgba2nv12_info {
++    __u32 id;
++    __u32 clock_hz;
++    __u32 reserved[6];
++};
++#define RGBA2NV12_IOC_INFO _IOR('R', 0x02, struct rgba2nv12_info)
 +
 +constexpr const char* kDevice = "/dev/rgba2nv12";
 +constexpr int kMaxFailures = 8;
-+constexpr uint32_t kEngineClockMHz = 250;
 +
 +// HAL_PIXEL_FORMAT_*
 +constexpr uint32_t kRGBA8888 = 1;
@@ -226,8 +232,13 @@ instead), IMPLEMENTATION_DEFINED after the mapping shows an RGB layout. vendor.v
 +        if (errno != ENOENT) ALOGW("%s: %s", kDevice, strerror(errno));
 +        return nullptr;
 +    }
-+    ALOGI("PL RGB->NV12 conversion ready (%s)", kDevice);
-+    return std::unique_ptr<PlYuvConverter>(new PlYuvConverter(fd));
++    std::unique_ptr<PlYuvConverter> conv(new PlYuvConverter(fd));
++    // the unit of the cycle counts: 333 MHz in zcu104_vcu (250 MHz assumed when the kernel has no
++    // such ioctl or the device tree no clock)
++    rgba2nv12_info info = {};
++    if (ioctl(fd, RGBA2NV12_IOC_INFO, &info) == 0 && info.clock_hz) conv->mClockHz = info.clock_hz;
++    ALOGI("PL RGB->NV12 conversion ready (%s, engine clock %u Hz)", kDevice, conv->mClockHz);
++    return conv;
 +}
 +
 +PlYuvConverter::~PlYuvConverter() {
@@ -340,9 +351,10 @@ instead), IMPLEMENTATION_DEFINED after the mapping shows an RGB layout. vendor.v
 +        return false;
 +    }
 +    mFailures = 0;
-+    ATRACE_INT("PlYuvConverter us", c.cycles / kEngineClockMHz);
++    const uint32_t us = static_cast<uint32_t>(c.cycles * 1000000ull / mClockHz);
++    ATRACE_INT("PlYuvConverter us", us);
 +    if (mFrames++ % 600 == 0)
-+        ALOGI("frame %" PRIu64 ": %dx%d in %u us", mFrames, size.width, size.height, c.cycles / kEngineClockMHz);
++        ALOGI("frame %" PRIu64 ": %dx%d in %u us", mFrames, size.width, size.height, us);
 +    return true;
 +}
 +

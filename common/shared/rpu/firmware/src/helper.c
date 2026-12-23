@@ -21,6 +21,20 @@
 
 #define INTC_DEVICE_ID		XPAR_SCUGIC_0_DEVICE_ID
 
+#ifdef RPU_NO_UART
+/*
+ * KV260 build (build.ps1 -Board kv260, 2026-12-18): the BSP's stdout is PS UART0 (0xff000000, the ZCU104 console),
+ * which is off on the KV260 (console on UART1, UART0 disabled in the device tree, so Linux's PM may leave it in
+ * reset): xil_printf would poll a dead UART. Linked with --wrap=outbyte, so the BSP's calls (xil_printf, print,
+ * write) come here instead of libxil's xuartps_hw.c outbyte, and the characters are dropped; the HAL and rpmsg do
+ * not need them.
+ */
+void __wrap_outbyte(char c)
+{
+	(void)c;
+}
+#endif
+
 static XScuGic xInterruptController;
 
 /* Interrupt Controller setup */

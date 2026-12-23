@@ -52,6 +52,61 @@ std::string text(const uint8_t* p, size_t size) {
     return Trim(s);
 }
 
+/*
+ * IPMI FRU (2026-12-18, KV260: the K26 SOM EEPROM and the carrier's, Kria "FRU" format), as U-Boot reads it
+ * (board/xilinx/common/fru_ops.c): common header (version 1, area offsets in 8 bytes, zero checksum), board info area
+ * (version, length / 8, language, 3 bytes date, then type/length fields: manufacturer, product name, serial number,
+ * part number, FRU file ID, then Xilinx's custom fields revision, PCIe IDs, UUID; 0xc1 ends them) and the multirecord
+ * area (5-byte headers with zero checksum, bit 7 of byte 1 = last record): the Xilinx OEM record 0xd2 with version
+ * 0x31 (after the 3-byte IANA ID) holds the MAC addresses.
+ */
+constexpr uint8_t kFruTypeLenEnd = 0xc1;
+constexpr uint8_t kFruMultirecOem = 0xd2, kFruMultirecLast = 0x80, kFruMacVersion = 0x31;
+
+bool zeroSum(const uint8_t* p, size_t size) {
+    uint8_t sum = 0;
+    for (size_t i = 0; i < size; ++i) sum += p[i];
+    return sum == 0;
+}
+
+struct Fru {
+    std::vector<std::string> board;  // manufacturer, product name, serial number, part number, file ID, revision...
+    const uint8_t* mac = nullptr;    // first MAC address of the Xilinx OEM record
+    size_t end = 0;                  // first byte after the FRU data
+};
+
+// d: the EEPROM's first size bytes. false: no valid FRU header.
+bool parseFru(const uint8_t* d, size_t size, Fru* fru) {
+    if (size < 8 || (d[0] & 0x0f) != 1 || !zeroSum(d, 8)) return false;
+    fru->end = 8;
+    if (size_t a = d[3] * 8; a && a + 6 <= size) {
+        size_t len = d[a + 1] * 8;
+        if (len >= 8 && a + len <= size) {
+            fru->end = std::max(fru->end, a + len);
+            for (size_t i = a + 6; i < a + len - 1 && d[i] != kFruTypeLenEnd;) {
+                size_t n = d[i] & 0x3f;
+                if (i + 1 + n > a + len - 1) break;
+                // text (type 3, 8-bit ASCII) as text; binary fields (PCIe IDs, UUID) empty
+                fru->board.push_back((d[i] >> 6) == 3 ? text(d + i + 1, n) : std::string());
+                i += 1 + n;
+            }
+        }
+    }
+    if (size_t r = d[5] * 8; r) {
+        for (int records = 0; r + 5 <= size && zeroSum(d + r, 5) && records < 32; ++records) {
+            size_t len = d[r + 2];
+            if (r + 5 + len > size) break;
+            fru->end = std::max(fru->end, r + 5 + len);
+            if (d[r] == kFruMultirecOem && len >= 4 + 6 && d[r + 5 + 3] == kFruMacVersion && !fru->mac) {
+                fru->mac = d + r + 5 + 4;
+            }
+            if (d[r + 1] & kFruMultirecLast) break;
+            r += 5 + len;
+        }
+    }
+    return true;
+}
+
 ndk::ScopedAStatus error(int err, const char* what) {
     PLOG(ERROR) << what;
     return ndk::ScopedAStatus::fromServiceSpecificErrorWithMessage(err, strerror(err));
@@ -87,6 +142,14 @@ bool Eeprom::find() {
         mInfo.size = static_cast<int32_t>(st.st_size);
         mInfo.protectedSize = kIdSize;
         mPath = base + "/eeprom";
+        // FRU format (KV260): the factory data may go past the legacy 256 bytes; protect all of it (in 32-byte pages)
+        uint8_t d[1024];
+        size_t n = std::min(sizeof(d), static_cast<size_t>(st.st_size));
+        Fru fru;
+        if (readAt(0, d, n) == 0 && parseFru(d, n, &fru)) {
+            mInfo.protectedSize = static_cast<int32_t>(std::max(kIdSize, (fru.end + 31) / 32 * 32));
+            LOG(INFO) << device << ": IPMI FRU, " << fru.end << " bytes";
+        }
         LOG(INFO) << mInfo.type << " " << device << ", " << mInfo.size << " bytes";
         return true;
     }
@@ -122,8 +185,23 @@ ndk::ScopedAStatus Eeprom::getInfo(EepromInfo* info) {
 ndk::ScopedAStatus Eeprom::getBoardId(BoardId* id) {
     std::lock_guard<std::mutex> lock(mLock);
     if (auto status = check(0, kIdSize); !status.isOk()) return status;
-    uint8_t d[kIdSize];
-    if (int err = readAt(0, d, sizeof(d))) return error(err, "read board ID");
+    //uint8_t d[kIdSize];
+    //if (int err = readAt(0, d, sizeof(d))) return error(err, "read board ID");
+    // (2026-12-18: the FRU data of the KV260 needs more than the legacy format's 256 bytes)
+    uint8_t d[1024];
+    size_t size = std::min(sizeof(d), static_cast<size_t>(mInfo.size));
+    if (int err = readAt(0, d, size)) return error(err, "read board ID");
+    if (Fru fru; parseFru(d, size, &fru)) {
+        // board area fields: 1 product name, 2 serial number, 5 revision (Xilinx's first custom field)
+        auto field = [&fru](size_t i) { return i < fru.board.size() ? fru.board[i] : std::string(); };
+        id->name = field(1);
+        id->serialNumber = field(2);
+        id->revision = field(5);
+        if (const uint8_t* m = fru.mac; m && !(m[0] & 1) && std::any_of(m, m + kMacSize, [](uint8_t b) { return b; })) {
+            id->macAddress = StringPrintf("%02x:%02x:%02x:%02x:%02x:%02x", m[0], m[1], m[2], m[3], m[4], m[5]);
+        }
+        return ndk::ScopedAStatus::ok();
+    }
     id->serialNumber = text(d + kSerialOffset, kSerialSize);
     id->name = text(d + kNameOffset, kNameSize);
     id->revision = text(d + kRevisionOffset, kRevisionSize);
