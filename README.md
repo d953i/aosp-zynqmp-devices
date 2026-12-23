@@ -420,18 +420,21 @@ Sections 5.1 to 5.3 are for the ZCU104, 5.4 for the KV260.
 ### Prebuilt images
 
 Without building anything: the [Releases](https://github.com/d953i/aosp-zynqmp-devices/releases) of this repository
-have ready SD card images. KV260:
+have ready SD card images:
 
 | File | Configuration |
 |---|---|
+| `zcu104_cpu_a17_sd.img.zip` | `zcu104` with no PL design: CPU only |
+| `zcu104_vcu_a17_sd.img.zip` | `zcu104_vcu`: VCU, PL display compositor |
 | `kv260_cpu_a17_sd.img.zip` | `kv260`: CPU only |
 | `kv260_plc_a17_sd.img.zip` | `kv260_plc`: VCU, three cameras, PL display compositor |
-| `kv260_BOOT_sm.BIN` / `kv260_BOOT_smk.BIN` | boot firmware for the QSPI, the same for both images: production SOM (with eMMC) / starter-kit SOM (no eMMC) |
+| `kv260_BOOT_sm.BIN` / `kv260_BOOT_smk.BIN` | KV260 boot firmware for the QSPI, the same for both of its images: production SOM (with eMMC) / starter-kit SOM (no eMMC) |
 
-1. Boot firmware into the QSPI once, as in [5.4](#54-kv260) step 1. A BOOT.BIN built from this repository before
+1. KV260 only: boot firmware into the QSPI once, as in [5.4](#54-kv260) step 1. A BOOT.BIN built from this repository before
    2026-12-22 does not load the PL design: update it for `kv260_plc`.
 2. Put one image, its `.sha256` file and the writers (`a17_sd_write.sh`, or `write_sd_windows.cmd` and
-   `a17_sd_write.ps1`) into one folder and write the card as in [5.1](#51-sd-card) step 2.
+   `a17_sd_write.ps1`) into one folder and write the card as in [5.1](#51-sd-card) step 2. On the
+   ZCU104 the boot firmware is on the card too.
 
 The images are userdebug builds signed with AOSP's public test keys: for development, not for products. To stay below
 GitHub's 2 GiB per file they have Android in slot a only; slot b is filled by the first update ([5.3](#53-updates)). Your
