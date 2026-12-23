@@ -217,6 +217,13 @@ if [[ " $PARTS " == *" bootbin "* ]]; then
     cp -f "$HERE/BOOT.BIN" "$M/BOOT.BIN"
     sync
     cmp "$HERE/BOOT.BIN" "$M/BOOT.BIN"
+    # KV260 PL design (2026-12-17): pl.bin + pl.scr when the package has them (a17_7_sd_images.sh); a package
+    # without them (CPU only) takes them off the card
+    for f in pl.bin pl.scr; do
+        if [ -f "$HERE/$f" ]; then cp -f "$HERE/$f" "$M/$f"; sync; cmp "$HERE/$f" "$M/$f"; echo "  boot (FAT)     <- $f"
+        elif [ -f "$M/$f" ]; then rm -f "$M/$f"; echo "  boot (FAT)     $f removed (no PL design in this package)"; fi
+    done
+    sync
     umount "$M"; rmdir "$M"
     echo "  boot (FAT)     <- BOOT.BIN"
 fi

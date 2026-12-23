@@ -1,0 +1,249 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] camera: external camera HAL: limited range YUV from the d9isp
+
+Android shows and encodes the camera's preview and video streams (dataspace unknown) as limited range YCbCr:
+SurfaceFlinger / RenderEngine, the hardware composer planes and Codec2's default colour aspects (the video's VUI said
+limited range). The d9isp gave JFIF full range, so the preview had stretched contrast and recordings were clipped by
+players. With a d9isp video node (VIDIOC_QUERYCAP driver "d9isp") and a YUV format, the HAL now asks for
+V4L2_QUANTIZATION_LIM_RANGE; when the driver takes it (bitstreams with limited range CSC sets), the frames carry
+mLimitedRange. Preview and encoder outputs keep limited range (no extra work); the JPEG is made from a full range copy
+of the YU12 frame, and YCbCr outputs with CPU read usage (ImageReader, JFIF) are expanded in place. Other drivers and
+older d9isp bitstreams: unchanged. AMD KV260, 2026-12-20. Added by _configs_zynqmp_aosp17 patches/hardware/interfaces
+(a17_3_prep_device.sh).
+
+diff --git a/camera/device/default/ExternalCameraDeviceSession.cpp b/camera/device/default/ExternalCameraDeviceSession.cpp
+--- a/camera/device/default/ExternalCameraDeviceSession.cpp
++++ b/camera/device/default/ExternalCameraDeviceSession.cpp
+@@ -1035,6 +1035,40 @@
+         fmt.fmt.pix.height = v4l2Fmt.height;
+         fmt.fmt.pix.pixelformat = v4l2Fmt.fourcc;
+     }
++    // YUV in limited range from the d9isp (2026-12-20): Android shows and encodes the preview / video streams, whose
++    // dataspace is unknown, as limited range (SurfaceFlinger, the PL compositor, Codec2's default colour aspects), and
++    // the JFIF full range the d9isp gave before came out with stretched contrast and a limited range flag in the
++    // video. Only the d9isp is asked: other drivers may hand the field back unchanged without converting.
++    bool askLimited = false;
++    {
++        v4l2_capability cap;
++        memset(&cap, 0, sizeof(cap));
++        if (ioctl(mV4l2Fd.get(), VIDIOC_QUERYCAP, &cap) == 0 &&
++            strncmp(reinterpret_cast<const char*>(cap.driver), "d9isp", sizeof(cap.driver)) == 0) {
++            switch (v4l2Fmt.fourcc) {
++                case V4L2_PIX_FMT_NV12: case V4L2_PIX_FMT_NV21: case V4L2_PIX_FMT_NV16:
++                case V4L2_PIX_FMT_NV61: case V4L2_PIX_FMT_YUYV: case V4L2_PIX_FMT_UYVY:
++                    askLimited = true;
++                    break;
++                default:
++                    break;
++            }
++        }
++    }
++    // The V4L2 core keeps the quantization only with a valid colorspace (0, DEFAULT, resets it) and, single-planar,
++    // only with the extended-fields magic in priv (otherwise it clears them).
++    if (askLimited) {
++        if (isMultiPlanar(mCaptureType)) {
++            fmt.fmt.pix_mp.colorspace = V4L2_COLORSPACE_SRGB;
++            fmt.fmt.pix_mp.ycbcr_enc = V4L2_YCBCR_ENC_601;
++            fmt.fmt.pix_mp.quantization = V4L2_QUANTIZATION_LIM_RANGE;
++        } else {
++            fmt.fmt.pix.priv = V4L2_PIX_FMT_PRIV_MAGIC;
++            fmt.fmt.pix.colorspace = V4L2_COLORSPACE_SRGB;
++            fmt.fmt.pix.ycbcr_enc = V4L2_YCBCR_ENC_601;
++            fmt.fmt.pix.quantization = V4L2_QUANTIZATION_LIM_RANGE;
++        }
++    }
+ 
+     {
+         int numAttempt = 0;
+@@ -1101,6 +1135,12 @@
+         mV4L2BytesPerLine[0] = fmt.fmt.pix.bytesperline;
+         bufferSize = fmt.fmt.pix.sizeimage;
+     }
++    mV4l2LimitedRange = askLimited && (isMultiPlanar(mCaptureType) ? fmt.fmt.pix_mp.quantization
++                                                                  : fmt.fmt.pix.quantization) ==
++                                              V4L2_QUANTIZATION_LIM_RANGE;
++    if (askLimited) {
++        ALOGI("%s: YUV %s range", __FUNCTION__, mV4l2LimitedRange ? "limited" : "full");
++    }
+     ALOGI("%s: V4L2 buffer size is %d", __FUNCTION__, bufferSize);
+ 
+     uint32_t expectedMaxBufferSize = 0;
+@@ -1415,9 +1455,12 @@
+ 
+     const V4L2BufferInfo& info = mV4L2Buffers[buffer.index];
+     auto [addrs, _] = info.getAddrsAndSizes();
+-    return std::make_unique<V4L2Frame>(mV4l2StreamingFmt.width, mV4l2StreamingFmt.height,
+-                                       mV4l2StreamingFmt.fourcc, buffer.index, mV4l2Fd.get(),
+-                                       bytesused_vec, addrs, mV4L2BytesPerLine, data_offsets);
++    // Off 2026-12-20 (range per frame): return std::make_unique<V4L2Frame>(...) directly
++    auto frame = std::make_unique<V4L2Frame>(mV4l2StreamingFmt.width, mV4l2StreamingFmt.height,
++                                             mV4l2StreamingFmt.fourcc, buffer.index, mV4l2Fd.get(),
++                                             bytesused_vec, addrs, mV4L2BytesPerLine, data_offsets);
++    frame->mLimitedRange = mV4l2LimitedRange;
++    return frame;
+ }
+ 
+ void ExternalCameraDeviceSession::enqueueV4l2Frame(const std::shared_ptr<V4L2Frame>& frame) {
+@@ -2851,6 +2894,36 @@
+     return 0;
+ }
+ 
++// Limited -> full range for 8-bit YCbCr (2026-12-20): Y (v - 16) * 255 / 219, Cb / Cr (v - 128) * 255 / 224 + 128,
++// rounded and clamped; in and out may be the same buffer (element-wise) and differ in chroma step (I420 / NV12).
++static void yuvLimitedToFull(const YCbCrLayout& in, const YCbCrLayout& out, uint32_t w, uint32_t h) {
++    static uint8_t yl[256], cl[256];
++    static std::once_flag once;
++    std::call_once(once, [] {
++        for (int v = 0; v < 256; v++) {
++            int y = ((v - 16) * 255 * 2 + 219) / (2 * 219);
++            int c = 128 + ((v - 128) * 255 * 2 + (v >= 128 ? 224 : -224)) / (2 * 224);
++            yl[v] = static_cast<uint8_t>(std::clamp(v < 16 ? 0 : y, 0, 255));
++            cl[v] = static_cast<uint8_t>(std::clamp(c, 0, 255));
++        }
++    });
++    for (uint32_t r = 0; r < h; r++) {
++        const uint8_t* s = static_cast<const uint8_t*>(in.y) + static_cast<size_t>(r) * in.yStride;
++        uint8_t* d = static_cast<uint8_t*>(out.y) + static_cast<size_t>(r) * out.yStride;
++        for (uint32_t x = 0; x < w; x++) d[x] = yl[s[x]];
++    }
++    const uint32_t cw = (w + 1) / 2, ch = (h + 1) / 2;
++    for (int p = 0; p < 2; p++) {
++        const uint8_t* sp = static_cast<const uint8_t*>(p ? in.cr : in.cb);
++        uint8_t* dp = static_cast<uint8_t*>(p ? out.cr : out.cb);
++        for (uint32_t r = 0; r < ch; r++) {
++            const uint8_t* s = sp + static_cast<size_t>(r) * in.cStride;
++            uint8_t* d = dp + static_cast<size_t>(r) * out.cStride;
++            for (uint32_t x = 0; x < cw; x++) d[x * out.chromaStep] = cl[s[x * in.chromaStep]];
++        }
++    }
++}
++
+ int ExternalCameraDeviceSession::OutputThread::createJpegLocked(
+         HalStreamBuffer& halBuf, const common::V1_0::helper::CameraMetadata& setting) {
+     ATRACE_CALL();
+@@ -2923,9 +2996,28 @@
+     /* Temporary thumbnail code buffer */
+     std::vector<uint8_t> thumbCode(outputThumbnail ? maxThumbCodeSize : 0);
+ 
++    // limited range frame (2026-12-20): JFIF wants full range; a full range copy of the YU12 frame (the other outputs
++    // of the request still take mYu12Frame)
++    std::shared_ptr<AllocatedFrame> jpegSrc = mYu12Frame;
++    if (mFrameLimited) {
++        if (mFullRangeFrame == nullptr || mFullRangeFrame->mWidth != mYu12Frame->mWidth ||
++            mFullRangeFrame->mHeight != mYu12Frame->mHeight) {
++            mFullRangeFrame = std::make_shared<AllocatedFrame>(mYu12Frame->mWidth, mYu12Frame->mHeight);
++            if (mFullRangeFrame->allocate(&mFullRangeFrameLayout) != 0) {
++                mFullRangeFrame.reset();
++                return lfail("%s: allocating the full range frame failed", __FUNCTION__);
++            }
++        }
++        ATRACE_BEGIN("LimitedToFull");
++        yuvLimitedToFull(mYu12FrameLayout, mFullRangeFrameLayout, mYu12Frame->mWidth, mYu12Frame->mHeight);
++        ATRACE_END();
++        jpegSrc = mFullRangeFrame;
++    }
++
+     YCbCrLayout yu12Thumb;
+     if (outputThumbnail) {
+-        ret = cropAndScaleThumbLocked(mYu12Frame, thumbSize, &yu12Thumb);
++        // Off 2026-12-20 (jpegSrc): ret = cropAndScaleThumbLocked(mYu12Frame, thumbSize, &yu12Thumb);
++        ret = cropAndScaleThumbLocked(jpegSrc, thumbSize, &yu12Thumb);
+ 
+         if (ret != 0) {
+             return lfail("%s: crop and scale thumbnail failed!", __FUNCTION__);
+@@ -2933,7 +3025,8 @@
+     }
+ 
+     /* Scale and crop main jpeg */
+-    ret = cropAndScaleLocked(mYu12Frame, jpegSize, &yu12Main);
++    // Off 2026-12-20 (jpegSrc): ret = cropAndScaleLocked(mYu12Frame, jpegSize, &yu12Main);
++    ret = cropAndScaleLocked(jpegSrc, jpegSize, &yu12Main);
+ 
+     if (ret != 0) {
+         return lfail("%s: crop and scale main failed!", __FUNCTION__);
+@@ -3013,6 +3106,7 @@
+     std::lock_guard<std::mutex> lk(mBufferLock);
+     mYu12Frame.reset();
+     mYu12ThumbFrame.reset();
++    mFullRangeFrame.reset();
+     mIntermediateBuffers.clear();
+     mMuteTestPatternFrame.clear();
+     mBlobBufferSize = 0;
+@@ -3100,6 +3194,16 @@
+     // whole frame, then I420 -> NV12 per output: two full copies per frame on the CPU). Any other output layout
+     // converts to YU12 first, as before. AMD KV260 d9isp NV12 at 1080p30, 2026-12-19.
+     bool nv12Direct = !mCameraMuted && req->frameIn->mFourcc == V4L2_PIX_FMT_NV12;
++    mFrameLimited = !mCameraMuted && req->frameIn->mLimitedRange;
++    // outputs the app reads on the CPU (ImageReader YUV_420_888 is JFIF full range): expanded in place; the preview
++    // and the video encoder keep limited range
++    auto cpuFullRange = [&](const HalStreamBuffer& b, const YCbCrLayout& l) {
++        if (mFrameLimited && (static_cast<int64_t>(b.usage) & static_cast<int64_t>(BufferUsage::CPU_READ_MASK))) {
++            ATRACE_BEGIN("LimitedToFull");
++            yuvLimitedToFull(l, l, b.width, b.height);
++            ATRACE_END();
++        }
++    };
+     for (const auto& b : req->buffers) {
+         if (b.format != PixelFormat::YCBCR_420_888) {
+             nv12Direct = false;
+@@ -3395,6 +3499,7 @@
+                         lk.unlock();
+                         return onDeviceError("%s: NV12 crop / scale failed! %d", __FUNCTION__, dret);
+                     }
++                    cpuFullRange(halBuf, outLayout);
+                     int relFence = sHandleImporter.unlock(*(halBuf.bufPtr));
+                     if (relFence >= 0) {
+                         halBuf.acquireFence = relFence;
+@@ -3429,6 +3534,7 @@
+                     lk.unlock();
+                     return onDeviceError("%s: format conversion failed!", __FUNCTION__);
+                 }
++                cpuFullRange(halBuf, outLayout);
+                 int relFence = sHandleImporter.unlock(*(halBuf.bufPtr));
+                 if (relFence >= 0) {
+                     halBuf.acquireFence = relFence;
+diff --git a/camera/device/default/ExternalCameraDeviceSession.h b/camera/device/default/ExternalCameraDeviceSession.h
+--- a/camera/device/default/ExternalCameraDeviceSession.h
++++ b/camera/device/default/ExternalCameraDeviceSession.h
+@@ -229,6 +229,10 @@
+         std::unordered_map<Size, std::shared_ptr<AllocatedFrame>, SizeHasher> mScaledYu12Frames;
+         YCbCrLayout mYu12FrameLayout;
+         YCbCrLayout mYu12ThumbFrameLayout;
++        // limited range frames (2026-12-20): the full range copy of mYu12Frame the JPEG is made from
++        std::shared_ptr<AllocatedFrame> mFullRangeFrame;
++        YCbCrLayout mFullRangeFrameLayout;
++        bool mFrameLimited = false;  // the request being processed has a limited range frame
+         std::vector<uint8_t> mMuteTestPatternFrame;
+         uint32_t mTestPatternData[4] = {0, 0, 0, 0};
+         bool mCameraMuted = false;
+@@ -333,6 +337,7 @@
+     bool mV4l2Streaming = false;
+     const v4l2_buf_type mCaptureType;
+     size_t mV4L2PlaneCount = 1;
++    bool mV4l2LimitedRange = false;  // the driver took V4L2_QUANTIZATION_LIM_RANGE (d9isp, 2026-12-20)
+     std::vector<uint32_t> mV4L2BytesPerLine;
+     SupportedV4L2Format mV4l2StreamingFmt;
+     double mV4l2StreamingFps = 0.0;
+diff --git a/camera/device/default/ExternalCameraUtils.h b/camera/device/default/ExternalCameraUtils.h
+--- a/camera/device/default/ExternalCameraUtils.h
++++ b/camera/device/default/ExternalCameraUtils.h
+@@ -143,6 +143,8 @@
+     const int32_t mWidth;
+     const int32_t mHeight;
+     const uint32_t mFourcc;
++    // YUV in limited range (16..235 / 16..240), as the V4L2 driver reported it (d9isp, 2026-12-20); else full / not YUV
++    bool mLimitedRange = false;
+ 
+     // getData might involve map/allocation
+     virtual int getData(uint8_t** outData, size_t* dataSize) = 0;
+diff --git a/camera/device/default/ExternalCameraUtils.cpp b/camera/device/default/ExternalCameraUtils.cpp
+--- a/camera/device/default/ExternalCameraUtils.cpp
++++ b/camera/device/default/ExternalCameraUtils.cpp
+@@ -855,6 +855,7 @@
+ 
+ AllocatedV4L2Frame::AllocatedV4L2Frame(std::shared_ptr<V4L2Frame> frameIn)
+     : Frame(frameIn->mWidth, frameIn->mHeight, frameIn->mFourcc) {
++    mLimitedRange = frameIn->mLimitedRange;
+     uint8_t* dataIn;
+     size_t dataSize;
+     if (frameIn->getData(&dataIn, &dataSize) != 0) {

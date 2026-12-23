@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: GPL-2.0+
+/*
+ * zynqmp-kv260-vcu.dtso for the PL design of the kv260_plc trees (Xilinx-Kria-CAM create_project.tcl with KV260_PLC):
+ *   - without the IAS0 scaler (2026-12-22; SCALER0 none): AP1302 -> CSI-2 RX -> frame buffer write, see
+ *     KV260_IAS0_NO_SCALER there;
+ *   - with the IAS0 frame buffer write registers at 0x80120000 (2026-12-22; all camera pipelines on the 333 MHz clock,
+ *     PIPE_CLK fb / IAS0_REG lpd), see KV260_IAS0_WR_LPD there.
+ * The kv260_plc trees take this overlay in place of zynqmp-kv260-vcu.dtbo (kernel/patches/0056); the kv260_vcu trees
+ * keep the one with the scaler and the writer at 0xa00a0000.
+ */
+
+#define KV260_IAS0_NO_SCALER
+#define KV260_IAS0_WR_LPD
+#include "zynqmp-kv260-vcu.dtso"

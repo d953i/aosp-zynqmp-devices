@@ -4,9 +4,10 @@
 # Boot firmware for an AMD AOSP 17 target: BOOT.BIN = FSBL + PMU firmware + (PL bitstream) + TF-A + U-Boot DTB +
 # U-Boot.
 #   Board (from the target): zcu104* -> device/amd/bootfw/zcu104/board.sh (SD card BOOT.BIN, optional PL design),
-#                            kv260*  -> device/amd/bootfw/kv260/board.sh (QSPI BOOT.BIN, CPU only)
+#                            kv260*  -> device/amd/bootfw/kv260/board.sh (QSPI BOOT.BIN; optional PL design as files
+#                            for the SD card)
 #   PL configuration (2nd argument, optional): the board's PL design, "none" = no bitstream; without it the board's
-#   default (ZCU104: ZCU104_PL in scripts/zcu104_pl.conf). It must match the kernel's (a17_4_kernel.sh).
+#   default (ZCU104_PL in scripts/zcu104_pl.conf, KV260_PL in scripts/kv260_pl.conf). It must match the kernel's (a17_4_kernel.sh).
 # Common here: sources from the tree (manifest, tag xilinx_v2026.2: vendor/amd/bootloader/{embeddedsw,
 # arm-trusted-firmware,u-boot-xlnx}) copied to out_amd_<target>/bootfw and built there (the tree stays clean), our
 # U-Boot patches (device/amd/bootfw/u-boot-patches) and device/amd/bootfw/uboot_android.config (bootstd Android
@@ -18,7 +19,7 @@
 # Usage: device/amd/scripts/a17_5_bootfw.sh [target, default zcu104] [PL configuration]
 #   e.g. a17_5_bootfw.sh zcu104   a17_5_bootfw.sh zcu104 zcu104_trd   a17_5_bootfw.sh zcu104 none   a17_5_bootfw.sh kv260
 #   (env: AOSP, default the tree this script is in; ToolsPath, default /tools/2025.2/Vitis; XSA, ZCU104_PL_BIT:
-#   device/amd/bootfw/zcu104/board.sh; KV260_SOM: device/amd/bootfw/kv260/board.sh)
+#   device/amd/bootfw/zcu104/board.sh; KV260_SOM, KV260_PL_XSA, KV260_PL_BIT: device/amd/bootfw/kv260/board.sh)
 
 set -e
 SRC=$(cd $(dirname $0); pwd)
@@ -81,10 +82,9 @@ board_prepare
 # (ro.boot.amd_pl; the PlInfo app puts it into the device name in Settings > About). Date and time of the .bit header
 # (fields c and d: when Vivado wrote the bitstream); "generic" without a bitstream. It travels in BOOT.BIN with the
 # bitstream, so it is right after kernel- or system-only flashes too.
-AMD_PL=generic
-if [ -n "$BIT" ]; then
-    PLTAG=${PL#${BOARD}_}
-    AMD_PL=$PLTAG,$(python3 - "$BIT" <<'EOF'
+# bit_info <.bit>: "<date>,<time>" of its header (the KV260's pl.scr needs it too)
+bit_info() {
+    python3 - "$1" <<'EOF'
 import struct, sys
 d = open(sys.argv[1], 'rb').read(512)
 f, i = {}, 13   # 13-byte preamble, then fields: key byte, 16-bit length, value (key 'e' = bitstream length)
@@ -95,7 +95,11 @@ while i + 3 <= len(d) and chr(d[i]) in 'abcd':
 date = f.get('c', '').replace('/', '-') or 'nodate'
 print(date + ',' + (f.get('d', '')[:5] or 'notime'))
 EOF
-)
+}
+AMD_PL=generic
+if [ -n "$BIT" ]; then
+    PLTAG=${PL#${BOARD}_}
+    AMD_PL=$PLTAG,$(bit_info "$BIT")
 fi
 echo "PL info for Android: androidboot.amd_pl=$AMD_PL"
 
@@ -125,8 +129,15 @@ make ARCH=arm CROSS_COMPILE=aarch64-linux-gnu- $UBOOT_DEFCONFIG
 board_uboot_config
 scripts/kconfig/merge_config.sh -m .config $TOP/bootfw/uboot_android.config $UBOOT_FRAGMENTS
 # the PL info (AMD_PL above) on the kernel command line, next to androidboot.boot_part_uuid
+if grep -q 'androidboot.amd_pl=${amd_pl}' .config; then
+    # a boot command that takes it from ${amd_pl} (KV260: its default here, pl.scr from the SD card sets the loaded
+    # design's)
+    sed -i "s|setenv amd_pl generic;|setenv amd_pl $AMD_PL;|" .config
+    grep -q "setenv amd_pl $AMD_PL;" .config || { echo "U-Boot: setenv amd_pl not in CONFIG_BOOTCOMMAND"; exit 1; }
+else
 sed -i "s|setenv bootargs androidboot.boot_part_uuid=\${bpu};|setenv bootargs androidboot.boot_part_uuid=\${bpu} androidboot.amd_pl=$AMD_PL;|" .config
 grep -q "androidboot.amd_pl=$AMD_PL;" .config || { echo "U-Boot: androidboot.amd_pl not in CONFIG_BOOTCOMMAND"; exit 1; }
+fi
 make ARCH=arm CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
 for o in BOOTMETH_ANDROID CMD_ABOOTIMG ANDROID_BOOT_IMAGE ANDROID_AB UDP_FUNCTION_FASTBOOT FASTBOOT_FLASH_BLOCK \
          FASTBOOT_OEM_RUN FAT_WRITE $UBOOT_ON; do

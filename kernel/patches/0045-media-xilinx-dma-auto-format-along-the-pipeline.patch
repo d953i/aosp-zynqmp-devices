@@ -1,0 +1,254 @@
+Subject: [PATCH] media: xilinx-dma: camera HAL auto format along the whole pipeline
+
+Patch 0031 set, for a video node with aosp,frame-sizes, only the formats of the subdevice in front of the DMA at
+stream on (its sink pads from upstream, its source pad from the video node): enough for the TRD HDMI input
+(receiver -> VPSS), not for a camera pipeline, whose blocks between sensor and scaler keep their probe defaults.
+Now the chain from the DMA up to its head (one connected sink pad per subdevice) is walked. A sensor head takes a
+mode from the new aosp,sensor-sizes (the first with the aspect ratio of the requested size, else the first); when
+the head does not take it (the AP1302's sensor entity is fixed, the ISP's output pad scales), the first source pad
+below that does gets it. Then each sink pad gets the format of its upstream source pad, each source pad its sink
+size with its own media bus code, the last one the video node's size and code. Subdevice calls with the active
+state (drivers with the state API). KV260 kv260_vcu (zynqmp-kv260-vcu.dtso): AR1335 / IMX519 -> CSI-2 RX ->
+demosaic -> gamma -> scaler, AR1335 -> AP1302 -> CSI-2 RX -> scaler, for the external camera HAL (2026-12-17).
+Applies after 0031 and 0035.
+
+--- a/drivers/media/platform/xilinx/xilinx-dma.c	2026-12-17 20:27:55.391592342 -0500
++++ b/drivers/media/platform/xilinx/xilinx-dma.c	2026-12-17 20:27:55.400592324 -0500
+@@ -244,61 +244,199 @@
+ 	return xvip_dma_g_parm(file, fh, a);
+ }
+ 
+-/* see above: formats of the subdevice in front of the DMA for a node with aosp,frame-sizes */
+-static int xvip_dma_auto_format(struct xvip_dma *dma)
++/*
++ * See above: formats along the pipeline for a node with aosp,frame-sizes. From the DMA upstream through subdevices
++ * with one connected sink pad to the head of the chain: a source (camera sensor, HDMI receiver) or a subdevice with
++ * several inputs. A sensor head takes a mode from aosp,sensor-sizes (w h ... : the first with the aspect ratio of
++ * the video node's size, else the first; the sensor's media bus code stays); a head that does not take it (AP1302:
++ * its sensor entity is fixed, the ISP scales) passes it on to the first source pad below that does. Then downstream: each sink pad gets the
++ * format of the source pad it is linked to, each source pad the size of its sink and its own media bus code
++ * (CSI-2 receiver: the sink's; demosaic, gamma: theirs), the source pad in front of the DMA the size and media bus
++ * code of the video node (2026-12-17, KV260 camera pipelines sensor -> CSI-2 RX -> demosaic -> gamma -> scaler).
++ */
++#define XVIP_DMA_MAX_CHAIN	8
++
++static int xvip_dma_subdev_fmt(struct v4l2_subdev *sd, u32 pad, bool set,
++			       struct v4l2_mbus_framefmt *f)
+ {
+-	struct v4l2_subdev_format src = {
++	struct v4l2_subdev_format fmt = {
+ 		.which = V4L2_SUBDEV_FORMAT_ACTIVE,
++		.pad = pad,
+ 	};
+-	struct v4l2_subdev *subdev, *up;
+-	unsigned int i;
+ 	int ret;
+ 
+-	if (!of_property_present(dma->xdev->dev->of_node, "aosp,frame-sizes") ||
+-	    !dma->fmtinfo)
++	if (set) {
++		fmt.format = *f;
++		ret = v4l2_subdev_call_state_active(sd, pad, set_fmt, &fmt);
++	} else {
++		ret = v4l2_subdev_call_state_active(sd, pad, get_fmt, &fmt);
++	}
++	if (ret < 0)
++		return ret;
++	*f = fmt.format;
++	return 0;
++}
++
++static void xvip_dma_sensor_size(struct xvip_dma *dma, struct v4l2_mbus_framefmt *f)
++{
++	u32 v[2 * XVIP_DMA_MAX_SIZES];
++	int n = xvip_dma_of_u32s(dma, "aosp,sensor-sizes", v, ARRAY_SIZE(v));
++	int i, best = 0;
++
++	if (n < 2)
++		return;
++	for (i = 0; i + 1 < n; i += 2) {
++		u64 a = (u64)v[i] * dma->r.height, b = (u64)v[i + 1] * dma->r.width;
++
++		if (a * 100 >= b * 99 && a * 100 <= b * 101) {
++			best = i;
++			break;
++		}
++	}
++	f->width = v[best];
++	f->height = v[best + 1];
++}
++
++static int xvip_dma_auto_format(struct xvip_dma *dma)
++{
++	struct {
++		struct v4l2_subdev *sd;
++		u32 src;	/* source pad toward the DMA */
++		int sink;	/* the connected sink pad (one of them), -1: none */
++		unsigned int nsinks;
++	} c[XVIP_DMA_MAX_CHAIN];
++	struct device *dev = dma->xdev->dev;
++	struct media_pad *pad = &dma->pad;
++	struct v4l2_mbus_framefmt f, sz = {};
++	bool pending = false;
++	unsigned int i, n = 0;
++	int ret;
++
++	if (!of_property_present(dev->of_node, "aosp,frame-sizes") || !dma->fmtinfo)
+ 		return 0;
+ 
+-	subdev = xvip_dma_remote_subdev(&dma->pad, &src.pad);
+-	if (!subdev)
++	for (;;) {
++		struct v4l2_subdev *sd;
++		u32 src;
++
++		sd = xvip_dma_remote_subdev(pad, &src);
++		if (!sd)
++			break;
++		if (n == XVIP_DMA_MAX_CHAIN)
++			return -EPIPE;
++		c[n].sd = sd;
++		c[n].src = src;
++		c[n].sink = -1;
++		c[n].nsinks = 0;
++		for (i = 0; i < sd->entity.num_pads; i++)
++			if ((sd->entity.pads[i].flags & MEDIA_PAD_FL_SINK) &&
++			    media_pad_remote_pad_first(&sd->entity.pads[i])) {
++				c[n].sink = i;
++				c[n].nsinks++;
++			}
++		n++;
++		if (c[n - 1].nsinks != 1)
++			break;
++		pad = &sd->entity.pads[c[n - 1].sink];
++	}
++	if (!n)
+ 		return -EPIPE;
+ 
+-	for (i = 0; i < subdev->entity.num_pads; i++) {
+-		struct v4l2_subdev_format in = {
+-			.which = V4L2_SUBDEV_FORMAT_ACTIVE,
+-		};
+-		struct v4l2_subdev_format sink = {
+-			.which = V4L2_SUBDEV_FORMAT_ACTIVE,
+-			.pad = i,
+-		};
+-
+-		if (!(subdev->entity.pads[i].flags & MEDIA_PAD_FL_SINK))
+-			continue;
+-		up = xvip_dma_remote_subdev(&subdev->entity.pads[i], &in.pad);
+-		if (!up)
+-			continue;
+-		ret = v4l2_subdev_call(up, pad, get_fmt, NULL, &in);
++	/* the head of the chain */
++	if (n > 1 && !c[n - 1].nsinks && of_property_present(dev->of_node, "aosp,sensor-sizes")) {
++		ret = xvip_dma_subdev_fmt(c[n - 1].sd, c[n - 1].src, false, &f);
+ 		if (ret < 0)
+ 			return ret;
+-		if (!in.format.width || !in.format.height) {
+-			dev_info(dma->xdev->dev, "%s: no input signal\n", up->name);
++		xvip_dma_sensor_size(dma, &f);
++		f.field = V4L2_FIELD_NONE;
++		sz = f;
++		ret = xvip_dma_subdev_fmt(c[n - 1].sd, c[n - 1].src, true, &f);
++		/* not taken (fixed source, or another size): the first source pad below that takes it */
++		pending = ret < 0 || f.width != sz.width || f.height != sz.height;
++		dev_dbg(dev, "%s: sensor mode %ux%u code 0x%x%s\n", c[n - 1].sd->name, sz.width, sz.height,
++			f.code, pending ? " not taken here" : "");
++	} else if (c[n - 1].nsinks > 1) {
++		/* several inputs: each sink pad the format of its upstream source pad */
++		struct v4l2_subdev *sd = c[n - 1].sd;
++
++		for (i = 0; i < sd->entity.num_pads; i++) {
++			struct v4l2_subdev *up;
++			u32 up_pad;
++
++			if (!(sd->entity.pads[i].flags & MEDIA_PAD_FL_SINK))
++				continue;
++			up = xvip_dma_remote_subdev(&sd->entity.pads[i], &up_pad);
++			if (!up)
++				continue;
++			ret = xvip_dma_subdev_fmt(up, up_pad, false, &f);
++			if (ret < 0)
++				return ret;
++			if (!f.width || !f.height) {
++				dev_info(dev, "%s: no input signal\n", up->name);
++				return -ENOLINK;
++			}
++			ret = xvip_dma_subdev_fmt(sd, i, true, &f);
++			if (ret < 0)
++				return ret;
++		}
++	}
++
++	/* downstream from the head */
++	for (i = n - 1; i-- > 0;) {
++		struct v4l2_mbus_framefmt in, out;
++
++		ret = xvip_dma_subdev_fmt(c[i + 1].sd, c[i + 1].src, false, &in);
++		if (ret < 0)
++			return ret;
++		if (!in.width || !in.height) {
++			dev_info(dev, "%s: no input signal\n", c[i + 1].sd->name);
+ 			return -ENOLINK;
+ 		}
+-		sink.format = in.format;
+-		ret = v4l2_subdev_call(subdev, pad, set_fmt, NULL, &sink);
++		ret = xvip_dma_subdev_fmt(c[i].sd, c[i].sink, true, &in);
++		if (ret < 0) {
++			dev_err(dev, "%s pad %d: %ux%u code 0x%x: %d\n", c[i].sd->name, c[i].sink,
++				in.width, in.height, in.code, ret);
++			return ret;
++		}
++		ret = xvip_dma_subdev_fmt(c[i].sd, c[i].src, false, &out);
+ 		if (ret < 0)
+ 			return ret;
+-		dev_dbg(dma->xdev->dev, "%s pad %u: %ux%u code 0x%x\n", subdev->name,
+-			i, in.format.width, in.format.height, in.format.code);
++		if (i && pending) {
++			out.width = sz.width;
++			out.height = sz.height;
++		} else if (i) {
++			out.width = in.width;
++			out.height = in.height;
++		} else {
++			out.width = dma->r.width;
++			out.height = dma->r.height;
++			out.code = dma->fmtinfo->code;
++		}
++		out.field = V4L2_FIELD_NONE;
++		ret = xvip_dma_subdev_fmt(c[i].sd, c[i].src, true, &out);
++		if (ret < 0) {
++			dev_err(dev, "%s pad %u: %ux%u code 0x%x: %d\n", c[i].sd->name, c[i].src,
++				out.width, out.height, out.code, ret);
++			return ret;
++		}
++		if (i && pending && out.width == sz.width && out.height == sz.height)
++			pending = false;
++		dev_dbg(dev, "%s: %ux%u 0x%x -> %ux%u 0x%x\n", c[i].sd->name, in.width, in.height,
++			in.code, out.width, out.height, out.code);
+ 	}
+ 
+-	ret = v4l2_subdev_call(subdev, pad, get_fmt, NULL, &src);
+-	if (ret < 0)
+-		return ret;
+-	src.format.width = dma->r.width;
+-	src.format.height = dma->r.height;
+-	src.format.code = dma->fmtinfo->code;
+-	src.format.field = V4L2_FIELD_NONE;
+-	return v4l2_subdev_call(subdev, pad, set_fmt, NULL, &src);
++	/* a single subdevice (a source itself): its source pad as the video node */
++	if (n == 1) {
++		ret = xvip_dma_subdev_fmt(c[0].sd, c[0].src, false, &f);
++		if (ret < 0)
++			return ret;
++		f.width = dma->r.width;
++		f.height = dma->r.height;
++		f.code = dma->fmtinfo->code;
++		f.field = V4L2_FIELD_NONE;
++		return xvip_dma_subdev_fmt(c[0].sd, c[0].src, true, &f);
++	}
++	return 0;
+ }
+ 
+ /* -----------------------------------------------------------------------------

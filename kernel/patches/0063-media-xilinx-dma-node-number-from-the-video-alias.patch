@@ -1,0 +1,30 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] media: xilinx: dma: node number from the video alias
+
+The number of a capture node was the first free one, so it followed the probe order, and with it the order of the
+cameras in Android (the external camera HAL's ids are 100 + the node number). A device tree alias video<N> now names
+the number of a composite device's first node, as in the d9isp driver; without an alias nothing changes.
+
+---
+--- a/drivers/media/platform/xilinx/xilinx-dma.c
++++ b/drivers/media/platform/xilinx/xilinx-dma.c
+@@ -1821,7 +1821,7 @@
+ 		  enum v4l2_buf_type type, unsigned int port)
+ {
+ 	char name[16];
+-	int ret;
++	int ret, nr;
+ 	u32 i, hsub, vsub, width, height;
+ 
+ 	dma->xdev = xdev;
+@@ -2019,7 +2019,9 @@
+ 		goto error;
+ 	}
+ 
+-	ret = video_register_device(&dma->video, VFL_TYPE_VIDEO, -1);
++	/* /dev/video<N> of the device tree alias video<N> (first port only) */
++	nr = port ? -1 : of_alias_get_id(xdev->dev->of_node, "video");
++	ret = video_register_device(&dma->video, VFL_TYPE_VIDEO, nr < 0 ? -1 : nr);
+ 	if (ret < 0) {
+ 		dev_err(dma->xdev->dev, "failed to register video device\n");
+ 		goto error;

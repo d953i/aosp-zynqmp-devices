@@ -73,6 +73,8 @@ rm -f $FAT
 truncate -s $((SIZE[boot] * 512)) $FAT
 mkfs.vfat -F 32 -S 512 -s 1 -n BOOT $FAT > /dev/null
 mcopy -i $FAT $IMG/BOOT.BIN ::BOOT.BIN
+# KV260 PL design (2026-12-17): bitstream + U-Boot script, the QSPI U-Boot loads them (a17_7_sd_images.sh, kv260_pl.conf)
+for f in pl.bin pl.scr; do [ -f $IMG/$f ] && mcopy -i $FAT $IMG/$f ::$f && echo "FAT: $f"; done
 dd if=$FAT of=$OUT bs=512 seek=${START[boot]} conv=notrunc,sparse status=none
 rm -f $FAT
 

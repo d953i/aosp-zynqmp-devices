@@ -24,3 +24,6 @@ subsystem usbmisc
 /sys/class/backlight/ddcci-dp bl_power     0664    system    system
 # Board ID EEPROM (at24), root-only otherwise: the EEPROM HAL (shared/eeprom) runs as system
 /sys/bus/i2c/devices/*-0054 eeprom         0600    system    system
+# 2026-12-18: Kria SOM (1-0050) and carrier card (1-0051) FRU EEPROMs (24c64 on the PS I2C1)
+/sys/bus/i2c/devices/1-0050 eeprom         0600    system    system
+/sys/bus/i2c/devices/1-0051 eeprom         0600    system    system

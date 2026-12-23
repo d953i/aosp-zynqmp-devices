@@ -1,0 +1,38 @@
+Subject: [PATCH] media: xilinx: add the d9ISP auto exposure driver to Kconfig and Makefile
+
+VIDEO_D9ISP_AE builds drivers/media/platform/xilinx/d9isp-ae.c (kernel/files; the KV260 Linux image's driver,
+_configs_kernel/linux-xlnx-6.18 patch 0009): sensor
+control for the auto exposure block (d9isp_ae) of the d9ISP FPGA ISP. The block posts
+the integration time and analog gain it wants; the driver sets them through the sensor
+driver's V4L2 controls. Device tree compatible "d9isp,ae-2.0" (ar1335-ias.dts,
+triple-cam.dts of the KV260 Linux image; zynqmp-kv260-vcu.dtso here). On top of the imported Kconfig/Makefile
+(kernel/xlnx_import.sh).
+
+diff -ruN a/drivers/media/platform/xilinx/Kconfig b/drivers/media/platform/xilinx/Kconfig
+--- a/drivers/media/platform/xilinx/Kconfig
++++ b/drivers/media/platform/xilinx/Kconfig
+@@ -202,3 +202,16 @@
+ 	  mapped in this driver.
+ 	  To compile this driver as a module, choose M here.
+ 	  If unsure, choose N
++
++config VIDEO_D9ISP_AE
++	tristate "d9ISP auto exposure sensor control"
++	depends on VIDEO_DEV && I2C && OF && HAS_IOMEM
++	help
++	  Sensor control for the auto exposure block (d9isp_ae) of the d9ISP
++	  FPGA ISP. The block posts the integration time and analog gain
++	  it wants; this driver sets them through the sensor driver's
++	  V4L2_CID_EXPOSURE and V4L2_CID_ANALOGUE_GAIN controls and tells the
++	  block what the sensor got.
++
++	  To compile this driver as a module, choose M here: the
++	  module will be called d9isp-ae.
+diff -ruN a/drivers/media/platform/xilinx/Makefile b/drivers/media/platform/xilinx/Makefile
+--- a/drivers/media/platform/xilinx/Makefile
++++ b/drivers/media/platform/xilinx/Makefile
+@@ -28,3 +28,4 @@
+ obj-$(CONFIG_VIDEO_XILINX_VPSS_CSC) += xilinx-vpss-csc.o
+ obj-$(CONFIG_VIDEO_XILINX_VPSS_SCALER) += xilinx-vpss-scaler.o
+ obj-$(CONFIG_VIDEO_XILINX_VTC) += xilinx-vtc.o
++obj-$(CONFIG_VIDEO_D9ISP_AE) += d9isp-ae.o

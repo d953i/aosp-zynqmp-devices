@@ -1,0 +1,33 @@
+From: AOSP17 ZCU104 build scripts
+Subject: [PATCH] aospext: no build path in the binaries
+
+aospext compiles with absolute include paths, so __FILE__ in inline functions of AOSP headers (binder_auto_utils.h)
+put the build tree's path, home folder included, into the minigbm allocator service. -ffile-prefix-map takes the
+tree's root off, as Soong's relative paths have it.
+
+---
+diff --git a/aospext_get_buildflags.mk b/aospext_get_buildflags.mk
+--- a/aospext_get_buildflags.mk
++++ b/aospext_get_buildflags.mk
+@@ -245,8 +245,10 @@
+ 	mkdir -p $(dir $@)
+ 	echo -n "$(foreach flag,$(call filter-c-flags,$(m-c-flags)),$(flag) )   " >  $(dir $@)/sharedlib.cflags
+ 	echo -n "$(foreach inc,$(nospace-includes),$(call abs-include,$(inc)) ) " >> $(dir $@)/sharedlib.cflags
++	echo -n "-ffile-prefix-map=$(AOSP_ABSOLUTE_PATH)/= " >> $(dir $@)/sharedlib.cflags
+ 	echo -n "$(foreach flag,$(call filter-c-flags,$(m-cpp-flags)),$(flag) ) " >  $(dir $@)/sharedlib.cppflags
+ 	echo -n "$(foreach inc,$(nospace-includes),$(call abs-include,$(inc)) ) " >> $(dir $@)/sharedlib.cppflags
++	echo -n "-ffile-prefix-map=$(AOSP_ABSOLUTE_PATH)/= " >> $(dir $@)/sharedlib.cppflags
+ 	echo -n "$(foreach flag, $(call m-process-lld-flags,$(m-lld-so-flags)),$(flag) ) " > $(dir $@)/sharedlib.link_args
+ 	echo -n "$(foreach exec,$(PRIVATE_CC),$(call relative-to-absolute,$(exec)) ) "     > $(dir $@)/sharedlib.cc
+ 	echo -n "$(foreach exec,$(PRIVATE_CXX),$(call relative-to-absolute,$(exec)) ) "    > $(dir $@)/sharedlib.cxx
+@@ -277,8 +279,10 @@
+ 	mkdir -p $(dir $@)
+ 	echo -n "$(foreach flag,$(call filter-c-flags,$(m-c-flags)),$(flag) ) "   >  $(dir $@)/exec.cflags
+ 	echo -n "$(foreach inc,$(nospace-includes),$(call abs-include,$(inc)) ) " >> $(dir $@)/exec.cflags
++	echo -n "-ffile-prefix-map=$(AOSP_ABSOLUTE_PATH)/= " >> $(dir $@)/exec.cflags
+ 	echo -n "$(foreach flag,$(call filter-c-flags,$(m-cpp-flags)),$(flag) ) " >  $(dir $@)/exec.cppflags
+ 	echo -n "$(foreach inc,$(nospace-includes),$(call abs-include,$(inc)) ) " >> $(dir $@)/exec.cppflags
++	echo -n "-ffile-prefix-map=$(AOSP_ABSOLUTE_PATH)/= " >> $(dir $@)/exec.cppflags
+ 	echo -n "$(foreach flag, $(call m-process-lld-flags,$(m-lld-exec-flags)),$(flag) ) " > $(dir $@)/exec.link_args
+ 	echo -n "$(foreach exec,$(PRIVATE_CC),$(call relative-to-absolute,$(exec)) ) "       > $(dir $@)/exec.cc
+ 	echo -n "$(foreach exec,$(PRIVATE_CXX),$(call relative-to-absolute,$(exec)) ) "      > $(dir $@)/exec.cxx

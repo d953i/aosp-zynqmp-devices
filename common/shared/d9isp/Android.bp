@@ -1,0 +1,63 @@
+// Copyright (C) 2026 Dmitriy Ivashin
+// SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
+// d9ISP for Android: the vendor.amd.hardware.d9isp AIDL HAL over the unified d9isp kernel driver's video nodes
+// (V4L2 controls of every ISP block, kernel/files drivers/media/platform/xilinx/d9isp, patches 0046, 0047) and its
+// service. Client: Open Camera's ISP panel (patches/vendor/amd/external/opencamera). Enabled by device.mk /
+// BoardConfig.mk here (kv260 with kv260_plc). 2026-12-17.
+
+aidl_interface {
+    name: "vendor.amd.hardware.d9isp",
+    owner: "amd",
+    vendor_available: true,
+    srcs: ["aidl/vendor/amd/hardware/d9isp/*.aidl"],
+    local_include_dir: "aidl",
+    stability: "vintf",
+    backend: {
+        cpp: {
+            enabled: false,
+        },
+        // for Open Camera's ISP panel (platform API: android.os.ServiceManager)
+        java: {
+            enabled: true,
+            platform_apis: true,
+        },
+        ndk: {
+            enabled: true,
+        },
+        rust: {
+            enabled: false,
+        },
+    },
+    // aidl_api/: m vendor.amd.hardware.d9isp-freeze-api (2026-12-17)
+    versions_with_info: [
+        {
+            version: "1",
+            imports: [],
+        },
+    ],
+    frozen: true,
+}
+
+cc_binary {
+    name: "vendor.amd.hardware.d9isp-service",
+    vendor: true,
+    relative_install_path: "hw",
+    srcs: [
+        "Isp.cpp",
+        "service.cpp",
+    ],
+    local_include_dirs: ["include"],
+    shared_libs: [
+        "libbase",
+        "libbinder_ndk",
+        "liblog",
+        "vendor.amd.hardware.d9isp-V1-ndk",
+    ],
+    cflags: [
+        "-Wall",
+        "-Werror",
+        "-Wextra",
+    ],
+    init_rc: ["vendor.amd.hardware.d9isp-service.rc"],
+    vintf_fragments: ["vendor.amd.hardware.d9isp-service.xml"],
+}

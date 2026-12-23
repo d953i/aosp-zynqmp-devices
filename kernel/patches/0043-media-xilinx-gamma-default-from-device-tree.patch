@@ -1,0 +1,50 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] media: xilinx-gamma: control default from the device tree
+
+The red, green and blue gamma controls start at 10 (out = in^1.0, linear), and v4l2_ctrl_handler_setup() at probe
+loads that curve. A camera pipeline whose sensor data is linear then shows a dark, low-contrast picture until user
+space sets the controls. An optional property "d9isp,gamma-default" (1..40, the controls' units: out = in^(N/10))
+sets the default of all three controls, so probe loads the camera's curve and a control reset returns to it.
+Without the property nothing changes.
+
+KV260 TRIPLE-CAM: the IAS1 gamma node (AR1335, d9isp_gamma) gets d9isp,gamma-default = <6> in
+triple-cam-top*.dts, the curve v4l2_ar1335.sh also sets.
+diff -ruN a/drivers/media/platform/xilinx/xilinx-gamma.c b/drivers/media/platform/xilinx/xilinx-gamma.c
+--- a/drivers/media/platform/xilinx/xilinx-gamma.c
++++ b/drivers/media/platform/xilinx/xilinx-gamma.c
+@@ -80,6 +80,7 @@
+ 	const u16 **gamma_table;
+ 	struct gpio_desc *rst_gpio;
+ 	u32 max_width;
++	u32 gamma_def;
+ 	u32 max_height;
+ };
+ 
+@@ -433,6 +434,14 @@
+ 		}
+ 	}
+ 
++	/* default of the three gamma controls: 10 (linear) unless the device tree gives the camera's own curve */
++	xg->gamma_def = 10;
++	if (!of_property_read_u32(node, "d9isp,gamma-default", &xg->gamma_def) &&
++	    (xg->gamma_def < 1 || xg->gamma_def > 40)) {
++		dev_warn(dev, "d9isp,gamma-default %u out of 1..40, using 10", xg->gamma_def);
++		xg->gamma_def = 10;
++	}
++
+ 	xg->rst_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
+ 	if (IS_ERR(xg->rst_gpio)) {
+ 		if (PTR_ERR(xg->rst_gpio) != -EPROBE_DEFER)
+@@ -498,8 +507,10 @@
+ 	/* V4L2 Controls */
+ 	v4l2_ctrl_handler_init(&xg->ctrl_handler, ARRAY_SIZE(xg_ctrls));
+ 	for (itr = 0; itr < ARRAY_SIZE(xg_ctrls); itr++) {
+-		v4l2_ctrl_new_custom(&xg->ctrl_handler,
+-				     &xg_ctrls[itr], NULL);
++		struct v4l2_ctrl_config cfg = xg_ctrls[itr];
++
++		cfg.def = xg->gamma_def;
++		v4l2_ctrl_new_custom(&xg->ctrl_handler, &cfg, NULL);
+ 	}
+ 	if (xg->ctrl_handler.error) {
+ 		dev_err(&pdev->dev, "Failed to add V4L2 controls");

@@ -1,0 +1,19 @@
+Subject: [PATCH] media: i2c: ar1335: argument for the "%s" of a pr_debug
+
+ar1335_write_reg_arry() logs the 100 ms wait of a mode table's delay entry with pr_debug("%s sleep for 100ms\n")
+and no argument for the %s. GCC (the KV260 Linux image, linux-xlnx 6.18) only warns; the Android common kernel's
+clang build stops on it (-Werror,-Wformat-insufficient-args). The function name, as the other messages of the driver.
+Applies to kernel/files/drivers/media/i2c/ar1335.c (2026-12-17).
+
+diff -ruN a/drivers/media/i2c/ar1335.c b/drivers/media/i2c/ar1335.c
+--- a/drivers/media/i2c/ar1335.c
++++ b/drivers/media/i2c/ar1335.c
+@@ -755,7 +755,7 @@
+         data = mode_setting->data;
+
+         if (reg_addr == 0x0000) {
+-            pr_debug("%s sleep for 100ms\n");
++            pr_debug("%s sleep for 100ms\n", __func__);
+             msleep(AR1335_WAIT_MS);
+             continue;
+         }

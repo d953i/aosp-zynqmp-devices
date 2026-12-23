@@ -1,0 +1,40 @@
+Subject: [PATCH] media: i2c: ar1335: set_fmt takes the mode of the requested size
+
+The driver selects a sensor mode only through its VVCAM private ioctl (S_SENSOR_MODE), which copies the mode from
+user space; set_fmt then accepts only the size of the current mode (4208x3120 after probe) and returns -EINVAL for
+any other. The d9isp driver (patch 0047) sets the sensor mode by size at stream on, from aosp,sensor-sizes: for the
+camera HAL's 16:9 sizes that is 3840x2160, so IAS1 failed to stream at 1920x1080 ("sensor mode 3840x2160: -22";
+4:3 sizes streamed). An ACTIVE set_fmt of another mode's size now takes that mode (the first of that size, as the
+ioctl would) before the existing check and the mode table write. Sizes of no mode still return -EINVAL.
+Applies to kernel/files/drivers/media/i2c/ar1335.c after 0044 (2026-12-18).
+
+diff -ruN a/drivers/media/i2c/ar1335.c b/drivers/media/i2c/ar1335.c
+--- a/drivers/media/i2c/ar1335.c
++++ b/drivers/media/i2c/ar1335.c
+@@ -1182,11 +1182,26 @@
+ #endif
+ {
+     int ret = 0;
++    unsigned int i;
+     struct i2c_client *client = v4l2_get_subdevdata(sd);
+     struct ar1335 *sensor = client_to_ar1335(client);
+
+     mutex_lock(&sensor->lock);
+     pr_info("enter %s\n", __func__);
++    /*
++     * A size of another mode: take that mode (the first of that size), as the VVCAM S_SENSOR_MODE ioctl would. That
++     * ioctl copies from user space, so an in-kernel caller (the d9isp driver at stream on) can only ask by size.
++     */
++    if (fmt->which == V4L2_SUBDEV_FORMAT_ACTIVE &&
++        ((fmt->format.width != sensor->cur_mode.size.bounds_width) || (fmt->format.height != sensor->cur_mode.size.bounds_height))) {
++        for (i = 0; i < ARRAY_SIZE(par1335_mode_info); i++) {
++            if (par1335_mode_info[i].size.bounds_width == fmt->format.width &&
++                par1335_mode_info[i].size.bounds_height == fmt->format.height) {
++                memcpy(&sensor->cur_mode, &par1335_mode_info[i], sizeof(struct vvcam_mode_info_s));
++                break;
++            }
++        }
++    }
+     if ((fmt->format.width != sensor->cur_mode.size.bounds_width) || (fmt->format.height != sensor->cur_mode.size.bounds_height)) {
+         pr_err("%s: set sensor format %dx%d error!\n", __func__,fmt->format.width,fmt->format.height);
+         pr_err("%s: current mode width bound is %d, height bound is %d.",

@@ -10,7 +10,7 @@
 # `make LLVM=1` with RUSTC/BINDGEN/RUST_LIB_SRC instead of Kleaf/Bazel. Rust is needed: ashmem, binder etc.
 # Build output in out_amd_<target>/kernel; installs the files that go into the images:
 #   zcu104*: vendor/amd/zcu104/kernel/Image (+ Image.lz4) + dtb/generic/zynqmp-zcu104-revC.dtb + pl.mk
-#   kv260*:  vendor/amd/kv260/kernel/Image (+ Image.lz4) + dtb/<both KV260 SOM + carrier DTBs, see below>
+#   kv260*:  vendor/amd/kv260/kernel/Image (+ Image.lz4) + dtb/<both KV260 SOM + carrier DTBs, see below> + pl.mk
 # Our kernel changes: device/amd/kernel/files/<tree path> = files added to the kernel, device/amd/kernel/patches/*.patch
 # = changes to kernel files; the tree is reset to its manifest revision and they are applied again on every run.
 # Output on the terminal and in out_amd_<target>/a17_kernel.log (last line KERNEL_RC=<rc>; exit status 0 = success).
@@ -25,10 +25,15 @@ case $TARGET in kv260*) BOARD=kv260 ;; zcu104*) BOARD=zcu104 ;; *) echo "unknown
 # ZCU104 PL design (zcu104_pl.conf; the environment overrides it): picks the installed device tree
 [ -n "${ZCU104_PL+set}" ] || . $SRC/zcu104_pl.conf
 case "$ZCU104_PL" in ""|zcu104_vcu|zcu104_trd) ;; *) echo "ZCU104_PL=$ZCU104_PL: empty, zcu104_vcu or zcu104_trd"; exit 1 ;; esac
+# KV260 PL design (kv260_pl.conf; the environment overrides it): the installed device trees + pl.mk
+[ -n "${KV260_PL+set}" ] || . $SRC/kv260_pl.conf
+case "$KV260_PL" in ""|kv260_plc) ;; *) echo "KV260_PL=$KV260_PL: empty or kv260_plc"; exit 1 ;; esac
 # kernel config fragments: ours, plus the PL video drivers of AMD's HDMI TRD (linux-xlnx / hdmi-modules, imported by
 # kernel/xlnx_import.sh) with ZCU104_PL=zcu104_trd
 FRAGS=$TOP/kernel/zynqmp_android.config
 [ "$ZCU104_PL" = zcu104_trd ] && FRAGS="$FRAGS $TOP/kernel/zynqmp_trd.config"
+# KV260 with the kv260_plc PL design: its camera drivers
+[ "$BOARD:$KV260_PL" = kv260:kv260_plc ] && FRAGS="$FRAGS $TOP/kernel/zynqmp_kv260_cam.config"
 KSRC=$AOSP/vendor/amd/kernel_common
 KP=$AOSP/vendor/amd/kernel_prebuilts
 JOBS=${JOBS:-4}
@@ -66,6 +71,9 @@ done
 export PATH=$CLANG/bin:$RUST/bin:$PATH
 # bindgen loads libclang: the one of the same clang
 export LIBCLANG_PATH=$CLANG/lib
+# Rust writes absolute source paths into the Image (panic locations): keep them relative to the source trees, as
+# -fmacro-prefix-map does for C in the kernel's Makefile (2026-12-22, published images)
+export KRUSTFLAGS="${KRUSTFLAGS:-} --remap-path-prefix=$KSRC/= --remap-path-prefix=$RUST/=rust/"
 MK="make -C $KSRC O=$OUT ARCH=arm64 LLVM=1 RUSTC=$RUST/bin/rustc BINDGEN=$BINDGEN PAHOLE=$PAHOLE
     RUST_LIB_SRC=$RUST/lib/rustlib/src/rust/library -j$JOBS"
 BASE=$AOSP/kernel/configs/c/android-6.18/android-base.config
@@ -91,7 +99,7 @@ BASE=$AOSP/kernel/configs/c/android-6.18/android-base.config
   for f in $BASE $FRAGS; do
     grep -E '^CONFIG_[A-Za-z0-9_]+=' $f | while read l; do grep -qx "$l" $OUT/.config || echo "not set: $l ($(basename $f))"; done
   done | tee $OUT/a17_config_dropped.txt
-  ! grep -qE "\((zynqmp_android|zynqmp_trd).config\)" $OUT/a17_config_dropped.txt ||
+  ! grep -qE "\((zynqmp_android|zynqmp_trd|zynqmp_kv260_cam).config\)" $OUT/a17_config_dropped.txt ||
       { echo "zynqmp_android.config options dropped by Kconfig (add their dependencies)"; echo KERNEL_RC=1; exit 1; }
   grep -qx 'CONFIG_RUST=y' $OUT/.config && grep -qx 'CONFIG_ASHMEM=y' $OUT/.config ||
       { echo "CONFIG_RUST/ASHMEM off: rustc/bindgen not usable ($MK rustavailable)"; $MK rustavailable; echo KERNEL_RC=1; exit 1; }
@@ -121,11 +129,18 @@ BASE=$AOSP/kernel/configs/c/android-6.18/android-base.config
             cp -f $OUT/arch/arm64/boot/dts/xilinx/$D $K/dtb/generic/zynqmp-zcu104-revC.dtb
             # the same switch for the Android build (device/amd/zcu104: Codec2 V4L2 service with the VCU, HDMI input app)
             echo "AMD_ZCU104_PL := $ZCU104_PL" > $K/pl.mk ;;
-    # KV260 (CPU only): both SOMs; vendor_boot's dtb area gets them in name order, 0 = production SOM (sm, eMMC),
-    # 1 = starter-kit SOM (smk); the QSPI U-Boot picks one from the SOM EEPROM (bootfw/kv260/uboot_android.config)
+    # KV260: both SOMs; vendor_boot's dtb area gets them in name order, 0 = production SOM (sm, eMMC),
+    # 1 = starter-kit SOM (smk); the QSPI U-Boot picks one from the SOM EEPROM (bootfw/kv260/uboot_android.config).
+    # KV260_PL=kv260_plc: the trees with the PL design's overlays (-plc, patch 0056) under the plain names
     kv260)  rm -rf $K/dtb; mkdir -p $K/dtb
-            cp -f $OUT/arch/arm64/boot/dts/xilinx/zynqmp-sm-k26-revA-sck-kv-g-revB.dtb \
-                  $OUT/arch/arm64/boot/dts/xilinx/zynqmp-smk-k26-revA-sck-kv-g-revB.dtb $K/dtb/ ;;
+            S=; [ -n "$KV260_PL" ] && S=-${KV260_PL#kv260_}
+            echo "KV260_PL=$KV260_PL: device trees zynqmp-{sm,smk}-k26-revA-sck-kv-g-revB$S.dtb"
+            for som in sm smk; do
+              cp -f $OUT/arch/arm64/boot/dts/xilinx/zynqmp-$som-k26-revA-sck-kv-g-revB$S.dtb \
+                    $K/dtb/zynqmp-$som-k26-revA-sck-kv-g-revB.dtb || { echo KERNEL_RC=1; exit 1; }
+            done
+            # the same switch for the Android build (device/amd/kv260: Codec2 V4L2 service, cameras)
+            echo "AMD_KV260_PL := $KV260_PL" > $K/pl.mk ;;
   esac
   ls -la $OUT/arch/arm64/boot/Image $OUT/arch/arm64/boot/Image.lz4f
   echo "== done $(date)"

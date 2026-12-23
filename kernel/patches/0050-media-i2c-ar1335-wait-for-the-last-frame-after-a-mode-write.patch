@@ -1,0 +1,28 @@
+Subject: [PATCH] media: i2c: ar1335: wait for the last frame after a mode table write
+
+A mode table ends with streaming on; ar1335_write_reg_arry() lets the sensor run 100 ms and then clears the stream
+bit. The AR1335 finishes the frame it is in, up to one frame time later. Android sets the sensor mode at every
+stream on (d9isp patch 0047, then the pipeline start), so the d9ISP CSI-2 receiver was soft-reset and enabled while
+that frame's tail was still on the link: one error interrupt per stream start (VC0 frame level, at times CRC / word
+count corruption of the packet cut by the reset) and a first frame interval of 55-66 ms (KV260 2026-12-18; 106
+errors after 106 stream starts, none while streaming). Wait one frame of the mode (its max_fps) and 5 ms more after
+the stop, so the link is idle when set_fmt returns. On Ubuntu the format is set long before streaming; no change
+there but the 39 ms.
+Applies to kernel/files/drivers/media/i2c/ar1335.c after 0044 (2026-12-18).
+
+diff -ruN a/drivers/media/i2c/ar1335.c b/drivers/media/i2c/ar1335.c
+--- a/drivers/media/i2c/ar1335.c
++++ b/drivers/media/i2c/ar1335.c
+@@ -777,6 +777,12 @@
+     if (retval >= 0)
+         msleep(100);
+     ar1335_stream_off(sensor);
++    /*
++     * The sensor ends the frame it is in after the stop: wait for it, so that a CSI-2 receiver started right after
++     * set_fmt does not see the frame's tail (frame level / CRC errors, a late first frame).
++     */
++    if (retval >= 0 && sensor->cur_mode.ae_info.max_fps)
++        msleep(DIV_ROUND_UP(1000U << SENSOR_FIX_FRACBITS, sensor->cur_mode.ae_info.max_fps) + 5);
+     return retval;
+ }
+

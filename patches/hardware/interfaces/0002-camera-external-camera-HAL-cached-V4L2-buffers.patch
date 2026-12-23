@@ -1,0 +1,24 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] camera: external camera HAL: cached V4L2 buffers where the driver allows them
+
+The HAL converts every frame on the CPU (NV12 / RGB24 -> YU12 with libyuv). The capture DMA of the AMD ZynqMP PL
+pipelines (KV260 kv260_vcu: d9isp, xilinx-dma) is not cache coherent, so vb2-dma-contig maps MMAP buffers
+uncached, and the CPU reads them at about 70 MB/s: 90 ms per 1080p RGB24 frame, 4.4 fps preview from a 30 fps
+camera (2026-12-18). REQBUFS asks for V4L2_MEMORY_FLAG_NON_COHERENT: drivers that allow cache hints (kernel
+patches 0051/0052) give cached buffers and vb2 cleans / invalidates them around the DMA; other drivers ignore the
+flag. Added by _configs_zynqmp_aosp17 patches/hardware/interfaces (a17_3_prep_device.sh), 2026-12-18.
+
+diff --git a/camera/device/default/ExternalCameraDeviceSession.cpp b/camera/device/default/ExternalCameraDeviceSession.cpp
+--- a/camera/device/default/ExternalCameraDeviceSession.cpp
++++ b/camera/device/default/ExternalCameraDeviceSession.cpp
+@@ -1151,6 +1151,10 @@
+     req_buffers.type = mCaptureType;
+     req_buffers.memory = V4L2_MEMORY_MMAP;
+     req_buffers.count = v4lBufferCount;
++    // Cached buffers where the driver allows it (FPGA capture DMA without cache coherency, e.g. the AMD ZynqMP PL:
++    // uncached MMAP buffers make the CPU conversion of every frame read at about 70 MB/s); ignored by other drivers.
++    // vb2 cleans / invalidates them around the DMA.
++    req_buffers.flags = V4L2_MEMORY_FLAG_NON_COHERENT;
+     if (TEMP_FAILURE_RETRY(ioctl(mV4l2Fd.get(), VIDIOC_REQBUFS, &req_buffers)) < 0) {
+         ALOGE("%s: VIDIOC_REQBUFS failed: %s", __FUNCTION__, strerror(errno));
+         return -errno;

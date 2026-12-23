@@ -1,0 +1,39 @@
+Subject: [PATCH] media: xilinx: add the unified d9ISP driver to Kconfig and Makefile
+
+VIDEO_D9ISP builds drivers/media/platform/xilinx/d9isp/ (kernel/files, a copy of the KV260 Linux driver): one V4L2
+driver for a whole d9isp_top pipeline (CSI-2 receiver, DPC, LSC, BNR, AWB, AE, demosaic, colour matrix, gamma,
+sharpening, scaler, frame buffer writer) with its own media device (sensor -> d9isp subdev -> capture node), every
+block's settings and bypass as V4L2 controls, tables / statistics / registers as private ioctls
+(include/uapi/linux/d9isp.h). DT compatible "d9isp,isp-1.0" (zynqmp-kv260-vcu.dtso). As the KV260 Linux patch 0018;
+here built in (kernel/zynqmp_kv260_cam.config). 2026-12-17.
+
+--- a/drivers/media/platform/xilinx/Kconfig	2026-12-17 20:48:05.765454110 -0500
++++ b/drivers/media/platform/xilinx/Kconfig	2026-12-17 20:48:05.769454099 -0500
+@@ -216,3 +216,20 @@
+ 
+ 	  To compile this driver as a module, choose M here: the
+ 	  module will be called d9isp-ae.
++
++config VIDEO_D9ISP
++	tristate "d9ISP camera pipeline"
++	depends on VIDEO_DEV && I2C && OF && HAS_DMA && HAS_IOMEM
++	depends on GPIOLIB && COMMON_CLK
++	select MEDIA_CONTROLLER
++	select VIDEO_V4L2_SUBDEV_API
++	select V4L2_FWNODE
++	select VIDEOBUF2_DMA_CONTIG
++	help
++	  Driver for the d9ISP FPGA camera pipeline (d9isp_top): MIPI
++	  CSI-2 receiver, Bayer processing, demosaic, colour, gamma,
++	  sharpening, scaler and frame buffer writer, as one subdev and
++	  one video capture node.
++
++	  To compile this driver as a module, choose M here: the
++	  module will be called d9isp.
+--- a/drivers/media/platform/xilinx/Makefile	2026-12-17 20:48:05.768454102 -0500
++++ b/drivers/media/platform/xilinx/Makefile	2026-12-17 20:48:05.769454099 -0500
+@@ -29,3 +29,4 @@
+ obj-$(CONFIG_VIDEO_XILINX_VPSS_SCALER) += xilinx-vpss-scaler.o
+ obj-$(CONFIG_VIDEO_XILINX_VTC) += xilinx-vtc.o
+ obj-$(CONFIG_VIDEO_D9ISP_AE) += d9isp-ae.o
++obj-$(CONFIG_VIDEO_D9ISP) += d9isp/

@@ -1,0 +1,27 @@
+Subject: [PATCH] media: i2c: imx519: wait for the last frame after stream off
+
+MODE_SELECT standby takes effect at the end of the frame the sensor is in. Android stops and starts the stream when
+an app changes its streams (OpenCamera: starting a recording), and the d9ISP CSI-2 receiver was soft-reset and
+enabled while that frame's tail was still on the link: 2 error interrupts per recording start (ISR bits 0 and 22, KV260
+2026-12-19), none with slow restarts (v4l2-ctl). Wait one frame time of the current frame length and 5 ms more after
+the standby write, like ar1335 patch 0050.
+Applies to kernel/files/drivers/media/i2c/imx519.c after 0039 (2026-12-19).
+
+--- a/drivers/media/i2c/imx519.c	2026-12-19 15:25:48.893243764 -0500
++++ b/drivers/media/i2c/imx519.c	2026-12-19 15:25:48.895243757 -0500
+@@ -1617,6 +1617,15 @@
+ 			       IMX519_REG_VALUE_08BIT, IMX519_MODE_STANDBY);
+ 	if (ret)
+ 		dev_err(&client->dev, "%s failed to set stream\n", __func__);
++	/*
++	 * The sensor goes to standby at the end of the frame it is in: wait one frame time (frame length x line
++	 * length / pixel rate) and 5 ms more, so that a CSI-2 receiver started right after (Android stops and starts
++	 * the stream when an app changes its streams) does not see the frame's tail (KV260 d9ISP 2026-12-19: 2 error
++	 * interrupts per OpenCamera recording start, none with slow restarts).
++	 */
++	else
++		msleep(DIV_ROUND_UP_ULL((u64)(imx519->mode->height + imx519->vblank->val) *
++					imx519->mode->line_length_pix * 1000, IMX519_PIXEL_RATE) + 5);
+ }
+ 
+ static int imx519_set_stream(struct v4l2_subdev *sd, int enable)

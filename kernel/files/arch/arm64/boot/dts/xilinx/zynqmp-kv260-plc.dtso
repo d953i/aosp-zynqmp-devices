@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: GPL-2.0+
+/*
+ * KV260 PL design kv260_plc (2026-12-19, kv260_pl.conf KV260_PL=kv260_plc): kv260_vcu (zynqmp-kv260-vcu.dtso: VCU +
+ * three cameras) plus the display compositor and the RGBA -> NV12 converter of the ZCU104's zcu104_vcu design
+ * (zynqmp-zcu104-revC-vcu.dts). Xilinx-Kria-CAM create_project.tcl D9ISP_TOP {ias1 rpi}, FRMBUF_CLK_MHZ 333.333,
+ * KV260_VCU 1, KV260_PLC 5; build Kria-TRIPLE-CAM_plc5 (the driver reads the plane count, 1..8, from the core).
+ * Applied after zynqmp-kv260-vcu.dtbo (kernel/patches/0056: zynqmp-{sm,smk}-k26-revA-sck-kv-g-revB-plc.dtb = SOM +
+ * carrier + vcu + this).
+ *
+ * Differences from kv260_vcu in the PL:
+ *   - registers: HPM0_LPD at 333.333 MHz (vcu_axi_clk) -> SmartConnect -> VCU (asynchronous clock converter to its
+ *     100 MHz AXI-Lite: vcu_lite_clk stays the VCU's s_axi_lite clock), rgba2nv12 0x80100000, compositor 0x80110000
+ *   - HPC1 128 bit (was 32): the VCU MCU, the compositor and rgba2nv12 share it through a SmartConnect (pl.scr sets the
+ *     PS-PL widths from the XSA)
+ *   - interrupts: compositor pl_ps_irq0[3] = SPI 92, rgba2nv12 pl_ps_irq1[4] = SPI 108 (the two gamma LUT lines
+ *     before; no driver used them, their old nodes in zynqmp-kv260-vcu.dtso are under #if 0)
+ */
+
+/dts-v1/;
+/plugin/;
+
+#include <dt-bindings/clock/xlnx-zynqmp-clk.h>
+
+&{/} {
+	/*
+	 * the engines' clock: fb_clk clk_out1, 333.333 MHz from pl_clk0, as vcu_axi_clk of zynqmp-kv260-vcu.dtso. Its own
+	 * node: the labels of an overlay applied before (target-path fragments) are not in __symbols__ for fdtoverlay.
+	 */
+	plc_axi_clk: plc-axi-clk {
+		compatible = "fixed-factor-clock";
+		#clock-cells = <0>;
+		clocks = <&zynqmp_clk PL0_REF>;
+		clock-mult = <10>;
+		clock-div = <3>;
+		clock-output-names = "kv260_plc_axi";
+	};
+};
+
+&{/kv260-pl-bus} {
+	/* RGBA -> NV12 for the encoder input: AXI master on S_AXI_HPC1 (non-coherent), /dev/rgba2nv12 */
+	rgba2nv12@80100000 {
+		compatible = "aosp,rgba2nv12";
+		reg = <0x0 0x80100000 0x0 0x10000>;
+		interrupts = <0 108 4>;
+		clocks = <&plc_axi_clk>;
+	};
+
+	/*
+	 * Display compositor: AXI read master on S_AXI_HPC1 (SmartConnect with rgba2nv12 and the VCU MCU), pixel side on
+	 * DP_VIDEO_REF feeding the DPSUB live video input. The DPSUB then has no DMA planes and no DRM device of its
+	 * own: it is the DisplayPort bridge of the pl-compositor DRM device. DP audio and the DP AUX adapter stay with
+	 * the DPSUB.
+	 */
+	pl_compositor@80110000 {
+		compatible = "aosp,pl-compositor";
+		reg = <0x0 0x80110000 0x0 0x10000>;
+		interrupts = <0 92 4>;
+		clocks = <&zynqmp_clk DP_VIDEO_REF>;
+		clock-names = "pclk";
+
+		port {
+			plc_out: endpoint {
+				remote-endpoint = <&dpsub_live_in>;
+			};
+		};
+	};
+};
+
+/* live video from the PL: the PL clock input is dp_video_ref_clk looped back through the PL (dp_video_in_clk) */
+&zynqmp_dpsub {
+	clocks = <&zynqmp_clk TOPSW_LSBUS>,
+		 <&zynqmp_clk DP_AUDIO_REF>,
+		 <&zynqmp_clk DP_VIDEO_REF>,
+		 <&zynqmp_clk DP_VIDEO_REF>;
+	clock-names = "dp_apb_clk", "dp_aud_clk", "dp_vtc_pixel_clk_in", "dp_live_video_in_clk";
+};
+
+&live_video {
+	dpsub_live_in: endpoint {
+		remote-endpoint = <&plc_out>;
+	};
+};

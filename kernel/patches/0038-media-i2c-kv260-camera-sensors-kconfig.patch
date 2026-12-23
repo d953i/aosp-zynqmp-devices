@@ -1,0 +1,81 @@
+Subject: [PATCH] media: i2c: KV260 camera drivers AR1335, IMX519 and AP1302 in Kconfig and Makefile
+
+The KV260 kv260_vcu PL design (Xilinx-Kria-CAM TRIPLE-CAM) has three cameras: AR1335 on IAS1 and IMX519 on the RPi
+connector into the FPGA ISP pipelines, AR1335 behind the carrier's AP1302 ISP on IAS0. Their drivers are added by
+kernel/files (from the KV260 Linux image, _build_scripts _configs_kernel/linux-xlnx-6.18): ar1335.c (vvcam port, with
+its ar1335_regs_*.h mode tables and vvsensor.h), imx519.c (Raspberry Pi kernel rpi-6.18.y, patch 0039) and ap1302.c
+(linux-xlnx xilinx_v2026.2; not in mainline). The AK7375 focus coil driver of the IMX519 module is mainline.
+
+diff -ruN a/drivers/media/i2c/Kconfig b/drivers/media/i2c/Kconfig
+--- a/drivers/media/i2c/Kconfig	2026-12-17 19:46:01.620878340 -0500
++++ b/drivers/media/i2c/Kconfig	2026-12-17 19:46:01.679877925 -0500
+@@ -110,6 +110,29 @@
+ 	  To compile this driver as a module, choose M here: the
+ 	  module will be called gc2145.
+ 
++config VIDEO_AP1302
++	tristate "ON Semiconductor AP1302 support"
++	depends on VIDEO_DEV && I2C
++	select MEDIA_CONTROLLER
++	select VIDEO_V4L2_SUBDEV_API
++	select V4L2_FWNODE
++	help
++	  This is a Video4Linux2 sensor-level driver for the ON Semiconductor
++	  AP1302 ISP.
++
++config VIDEO_AR1335
++	tristate "ON Semiconductor AR1335 sensor support"
++	depends on I2C && VIDEO_DEV
++	select MEDIA_CONTROLLER
++	select VIDEO_V4L2_SUBDEV_API
++	select V4L2_FWNODE
++	help
++	  This is a Video4Linux2 sensor driver for the ON Semiconductor
++	  AR1335 camera (KV260 IAS1 module, vvcam port).
++
++	  To compile this driver as a module, choose M here: the
++	  module will be called ar1335.
++
+ config VIDEO_HI556
+ 	tristate "Hynix Hi-556 sensor support"
+ 	help
+@@ -277,6 +300,19 @@
+ 	  To compile this driver as a module, choose M here: the
+ 	  module will be called imx415.
+ 
++config VIDEO_IMX519
++	tristate "Sony IMX519 sensor support"
++	depends on I2C && VIDEO_DEV
++	select MEDIA_CONTROLLER
++	select VIDEO_V4L2_SUBDEV_API
++	select V4L2_FWNODE
++	help
++	  This is a Video4Linux2 sensor driver for the Sony
++	  IMX519 camera (Arducam 16 MP module).
++
++	  To compile this driver as a module, choose M here: the
++	  module will be called imx519.
++
+ config VIDEO_MAX9271_LIB
+ 	tristate
+ 
+diff -ruN a/drivers/media/i2c/Makefile b/drivers/media/i2c/Makefile
+--- a/drivers/media/i2c/Makefile	2026-12-17 19:46:01.626878298 -0500
++++ b/drivers/media/i2c/Makefile	2026-12-17 19:46:01.679877925 -0500
+@@ -20,6 +20,8 @@
+ obj-$(CONFIG_VIDEO_ALVIUM_CSI2) += alvium-csi2.o
+ obj-$(CONFIG_VIDEO_APTINA_PLL) += aptina-pll.o
+ obj-$(CONFIG_VIDEO_AR0521) += ar0521.o
++obj-$(CONFIG_VIDEO_AP1302) += ap1302.o
++obj-$(CONFIG_VIDEO_AR1335) += ar1335.o
+ obj-$(CONFIG_VIDEO_BT819) += bt819.o
+ obj-$(CONFIG_VIDEO_BT856) += bt856.o
+ obj-$(CONFIG_VIDEO_BT866) += bt866.o
+@@ -60,6 +62,7 @@
+ obj-$(CONFIG_VIDEO_IMX355) += imx355.o
+ obj-$(CONFIG_VIDEO_IMX412) += imx412.o
+ obj-$(CONFIG_VIDEO_IMX415) += imx415.o
++obj-$(CONFIG_VIDEO_IMX519) += imx519.o
+ obj-$(CONFIG_VIDEO_IR_I2C) += ir-kbd-i2c.o
+ obj-$(CONFIG_VIDEO_ISL7998X) += isl7998x.o
+ obj-$(CONFIG_VIDEO_KS0127) += ks0127.o

@@ -1,0 +1,1070 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] d9ISP panel: live preview left, ISP tabs right
+
+On devices with the vendor.amd.hardware.d9isp HAL (AOSP ZynqMP KV260, kv260_vcu) the activity content moves into a
+row: the preview on the left with a status line (fps, AE mean / lines / gains, AWB gains, CSI-2 errors), a panel on
+the right (net.sourceforge.opencamera.d9isp.IspPanel), shown while the open camera is a d9ISP pipeline (the external
+camera HAL id of its video node). A grid of tabs: Pipeline (all bypass switches, Bayer phase, scaler, sizes), DPC,
+LSC, BNR, AWB, AE, CCM (plus a 3x3 matrix editor: Apply, Identity, Calibrated), Gamma, Sharpen, Sensor (exposure
+through the sensor), Status (every block's counters, each second) and Registers (debuggable builds). Rows built
+from the driver's V4L2 controls with native widgets: check boxes, spinners, slider with - / value / +; Defaults per
+tab. Platform API + platform certificate (system_ext) for the HAL. 2026-12-17.
+2026-12-19: the Status tab sets the values' text each second; the table is built again only when its rows change
+(rebuilding ~60 views every second made OpenCamera's own buttons miss taps).
+
+diff -ruN a/Android.bp b/Android.bp
+--- a/Android.bp	2026-12-19 15:25:48.909243706 -0500
++++ b/Android.bp	2026-12-19 15:25:48.902243731 -0500
+@@ -26,16 +26,19 @@
+     asset_dirs: ["app/src/main/assets"],
+     manifest: "app/src/main/AndroidManifest.xml",
+     static_libs: [
++        "vendor.amd.hardware.d9isp-V1-java", // d9ISP panel (net.sourceforge.opencamera.d9isp)
+         "androidx.annotation_annotation",
+         "androidx.activity_activity",
+         "androidx.appcompat_appcompat",
+         "androidx.core_core",
+         "androidx.exifinterface_exifinterface",
+     ],
+-    sdk_version: "current",
++    // platform API for the d9ISP panel (android.os.ServiceManager -> vendor.amd.hardware.d9isp); platform-signed:
++    // platform_app, which the HAL's sepolicy lets call it. Was: sdk_version "current", product_specific (2026-12-17)
++    platform_apis: true,
+     min_sdk_version: "24", // AOSP 17 prebuilt appcompat 1.8: minSdk 24 (Gradle: 23)
+     target_sdk_version: "36",
+-    product_specific: true,
++    system_ext_specific: true,
+     certificate: "platform",
+     privileged: false,
+     dex_preopt: {
+diff -ruN a/app/src/main/java/net/sourceforge/opencamera/d9isp/IspPanel.java b/app/src/main/java/net/sourceforge/opencamera/d9isp/IspPanel.java
+--- a/app/src/main/java/net/sourceforge/opencamera/d9isp/IspPanel.java	1969-12-31 19:00:00.000000000 -0500
++++ b/app/src/main/java/net/sourceforge/opencamera/d9isp/IspPanel.java	2026-12-19 15:25:48.911243699 -0500
+@@ -0,0 +1,996 @@
++/*
++ * Copyright (C) 2026 Dmitriy Ivashin
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ *
++ * d9ISP panel for Open Camera (AOSP ZynqMP / KV260, 2026-12-17): the live preview on the left with a status line
++ * (fps, AE, AWB, CSI-2 errors), on the right a grid of tabs: Pipeline (bypass switches, Bayer phase, scaler, sizes),
++ * one per ISP block (DPC, LSC, BNR, AWB, AE, CCM with a matrix editor, Gamma, Sharpen), Sensor (exposure through
++ * the sensor), Status (every block's counters) and Registers (debuggable builds). The controls are the unified
++ * d9isp kernel driver's V4L2 controls, reached through the vendor.amd.hardware.d9isp HAL
++ * (device/amd/common/shared/d9isp); the panel shows only while the open camera is a d9ISP pipeline.
++ */
++package net.sourceforge.opencamera.d9isp;
++
++import android.app.Activity;
++import android.content.Context;
++import android.content.res.ColorStateList;
++import android.graphics.Color;
++import android.graphics.Typeface;
++import android.graphics.drawable.GradientDrawable;
++import android.hardware.camera2.CameraManager;
++import android.os.Handler;
++import android.os.HandlerThread;
++import android.os.IBinder;
++import android.os.Looper;
++import android.os.ServiceManager;
++import android.os.SystemClock;
++import android.text.InputType;
++import android.util.Log;
++import android.util.TypedValue;
++import android.view.Gravity;
++import android.view.KeyEvent;
++import android.view.View;
++import android.view.ViewGroup;
++import android.view.WindowInsets;
++import android.view.inputmethod.EditorInfo;
++import android.widget.AdapterView;
++import android.widget.ArrayAdapter;
++import android.widget.Button;
++import android.widget.CheckBox;
++import android.widget.EditText;
++import android.widget.FrameLayout;
++import android.widget.GridLayout;
++import android.widget.LinearLayout;
++import android.widget.ScrollView;
++import android.widget.SeekBar;
++import android.widget.Spinner;
++import android.widget.TableLayout;
++import android.widget.TableRow;
++import android.widget.TextView;
++import android.widget.Toast;
++
++import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.HashMap;
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Locale;
++import java.util.Map;
++
++import vendor.amd.hardware.d9isp.IIsp;
++import vendor.amd.hardware.d9isp.IspControl;
++import vendor.amd.hardware.d9isp.IspPipeline;
++import vendor.amd.hardware.d9isp.IspStatusEntry;
++
++public class IspPanel extends LinearLayout {
++    private static final String TAG = "D9IspPanel";
++    private static final String INSTANCE = IIsp.DESCRIPTOR + "/default";
++    private static final int PANEL_DP = 560;
++    private static final int SLIDER_STEPS = 1000;
++
++    // d9isp control ids (include/uapi/linux/d9isp.h)
++    private static final int CID_BASE = 0x00980900 + 0x1900;
++    private static final int CID_BAYER = CID_BASE + 0x0f;
++    private static final int CID_CCM_M00 = CID_BASE + 0x61;
++    private static final int[] SENSOR_CIDS = { CID_BASE + 0x46, CID_BASE + 0x47, CID_BASE + 0x48, CID_BASE + 0x49,
++        CID_BASE + 0x45, CID_BASE + 0x50 };     // AE use sensor, use analog gain, manual lines, manual gain, delay, timeout
++
++    private static final String[] TABS = { "Pipeline", "DPC", "LSC", "BNR", "AWB", "AE",
++        "CCM", "Gamma", "Sharpen", "Sensor", "Status", "Registers" };
++    private static final String[] TITLES = { "Pipeline", "Defect pixel correction", "Lens shading correction",
++        "Bayer noise reduction", "Auto white balance", "Auto exposure", "Colour correction", "Gamma", "Sharpening",
++        "Sensor exposure", "Status", "Registers" };
++    // register windows in the d9isp_top window (driver d9isp.h)
++    private static final String[] REG_BLOCKS = { "CSI-2 RX", "Info", "DPC", "LSC", "BNR", "AWB", "AE", "Demosaic",
++        "CCM", "Gamma", "Sharpen", "Writer", "Scaler H", "Scaler V" };
++    private static final int[] REG_BASES = { 0x00000, 0x02000, 0x10000, 0x20000, 0x30000, 0x40000, 0x50000, 0x60000,
++        0x70000, 0x80000, 0x90000, 0xa0000, 0xc0000, 0xe0000 };
++
++    private static final int ACCENT = 0xFF3D8EDB;
++    private static final int TAB_BG = 0xFF3A3D42;
++    private static final int SECTION_BG = 0xFF26282C;
++
++    private final Activity activity;
++    private final Handler ui = new Handler(Looper.getMainLooper());
++    private final Handler bg;
++    private IIsp isp;
++    private IspPipeline pipeline;
++    private IspControl[] controls = new IspControl[0];
++    private final Map<String, String> status = new HashMap<>();
++    private List<IspStatusEntry> statusList = new ArrayList<>();
++    private int tab = 0;
++
++    private final GridLayout tabGrid;
++    private final ScrollView bodyScroll;
++    private final LinearLayout body;
++    private TextView overlay;                       // status line over the preview
++    private TableLayout statusTable;                // Status tab, while shown
++    private TextView infoView;                      // Pipeline / Sensor summary, while shown
++    private final EditText[] matrix = new EditText[9];
++
++    private long lastFrames = -1, lastFramesTime;
++    private double fps;
++    private boolean polling;
++
++    private final Map<Integer, Long> pending = new LinkedHashMap<>();
++    private boolean sending;
++
++    /** Puts the panel to the right of the activity's content view; null if the device has no d9ISP HAL. */
++    public static IspPanel attach(Activity activity) {
++        try {
++            if( !ServiceManager.isDeclared(INSTANCE) )
++                return null;
++        }
++        catch(Throwable t) {
++            Log.w(TAG, "no service manager access: " + t);
++            return null;
++        }
++        ViewGroup content = activity.findViewById(android.R.id.content);
++        View root = content.getChildAt(0);
++        content.removeView(root);
++
++        FrameLayout left = new FrameLayout(activity);
++        left.addView(root, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
++        IspPanel panel = new IspPanel(activity);
++        TextView ov = text(activity, "", 12, true);
++        ov.setShadowLayer(3, 1, 1, Color.BLACK);
++        ov.setBackgroundColor(0x99000000);
++        ov.setPadding(dp(activity, 10), dp(activity, 6), dp(activity, 10), dp(activity, 6));
++        ov.setVisibility(GONE);
++        // bottom left: Open Camera keeps its own on-screen text (time, ISO) at the top left
++        FrameLayout.LayoutParams olp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.START);
++        olp.setMargins(dp(activity, 72), 0, 0, dp(activity, 8));
++        left.addView(ov, olp);
++        panel.overlay = ov;
++
++        LinearLayout row = new LinearLayout(activity);
++        row.setOrientation(HORIZONTAL);
++        row.addView(left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
++        row.addView(panel, new LinearLayout.LayoutParams(dp(activity, PANEL_DP), ViewGroup.LayoutParams.MATCH_PARENT));
++        content.addView(row, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
++        // Open Camera draws edge to edge (SDK 36): keep the panel clear of the system bars, else the end of a long tab
++        // (its Defaults button) stays under the taskbar
++        panel.setOnApplyWindowInsetsListener((v, insets) -> {
++            android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
++            int pad = dp(activity, 8);
++            v.setPadding(pad, pad + bars.top, pad + bars.right, pad + bars.bottom);
++            return insets;
++        });
++        panel.setVisibility(GONE);
++        return panel;
++    }
++
++    private IspPanel(Activity activity) {
++        super(activity);
++        this.activity = activity;
++        HandlerThread t = new HandlerThread("d9isp");
++        t.start();
++        bg = new Handler(t.getLooper());
++
++        setOrientation(VERTICAL);
++        setBackgroundColor(0xFF1C1E21);
++        int pad = dp(activity, 8);
++        setPadding(pad, pad, pad, pad);
++
++        tabGrid = new GridLayout(activity);
++        tabGrid.setColumnCount(6);
++        for(int i = 0; i < TABS.length; i++) {
++            final int index = i;
++            Button b = new Button(activity);
++            b.setText(TABS[i]);
++            b.setAllCaps(false);
++            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
++            b.setTextColor(Color.WHITE);
++            b.setMinHeight(0);
++            b.setMinimumHeight(0);
++            b.setPadding(0, dp(activity, 8), 0, dp(activity, 8));
++            b.setOnClickListener(v -> selectTab(index));
++            GridLayout.LayoutParams lp = new GridLayout.LayoutParams(GridLayout.spec(i / 6), GridLayout.spec(i % 6, 1f));
++            lp.width = 0;
++            lp.setMargins(dp(activity, 2), dp(activity, 2), dp(activity, 2), dp(activity, 2));
++            tabGrid.addView(b, lp);
++        }
++        addView(tabGrid, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
++
++        bodyScroll = new ScrollView(activity);
++        body = new LinearLayout(activity);
++        body.setOrientation(VERTICAL);
++        body.setPadding(0, dp(activity, 8), 0, 0);
++        bodyScroll.addView(body);
++        addView(bodyScroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
++        styleTabs();
++    }
++
++    // ---- camera / service ----
++
++    /** The activity opened a camera (Open Camera's camera index: the CameraManager id list order). */
++    public void onCameraOpened(int cameraIndex) {
++        String id = null;
++        try {
++            String[] ids = activity.getSystemService(CameraManager.class).getCameraIdList();
++            if( cameraIndex >= 0 && cameraIndex < ids.length )
++                id = ids[cameraIndex];
++        }
++        catch(Exception e) {
++            Log.w(TAG, "camera id list: " + e);
++        }
++        final String cameraId = id;
++        bg.post(() -> {
++            IspPipeline found = null;
++            try {
++                IIsp s = service();
++                if( s != null && cameraId != null ) {
++                    for(IspPipeline p : s.getPipelines()) {
++                        if( cameraId.equals(p.cameraId) )
++                            found = p;
++                    }
++                }
++            }
++            catch(Exception e) {
++                Log.w(TAG, "pipelines: " + e);
++            }
++            final IspPipeline p = found;
++            ui.post(() -> {
++                pipeline = p;
++                lastFrames = -1;
++                setVisibility(p != null ? VISIBLE : GONE);
++                overlay.setVisibility(p != null ? VISIBLE : GONE);
++                if( p != null ) {
++                    reload();
++                    startPolling();
++                }
++            });
++        });
++    }
++
++    private IIsp service() {
++        if( isp == null ) {
++            IBinder b = ServiceManager.waitForDeclaredService(INSTANCE);
++            if( b != null )
++                isp = IIsp.Stub.asInterface(b);
++        }
++        return isp;
++    }
++
++    private interface Call {
++        void run(IIsp s, int pipe) throws Exception;
++    }
++
++    /** A HAL call off the UI thread, then 'after' on the UI thread (also after an error, which is shown). */
++    private void call(String what, Call c, Runnable after) {
++        final IspPipeline p = pipeline;
++        if( p == null )
++            return;
++        bg.post(() -> {
++            try {
++                c.run(service(), p.index);
++            }
++            catch(Exception e) {
++                toast(what + ": " + e.getMessage());
++            }
++            if( after != null )
++                ui.post(() -> {
++                    if( p == pipeline )
++                        after.run();
++                });
++        });
++    }
++
++    private void reload() {
++        final IspControl[][] got = new IspControl[1][];
++        call("controls", (s, i) -> got[0] = s.getControls(i), () -> {
++            if( got[0] != null )
++                controls = got[0];
++            buildTab();
++        });
++    }
++
++    // status line + Status tab, once a second while a d9ISP camera is open
++    private void startPolling() {
++        if( polling )
++            return;
++        polling = true;
++        ui.postDelayed(new Runnable() {
++            @Override
++            public void run() {
++                if( pipeline == null || !isAttachedToWindow() ) {
++                    polling = false;
++                    return;
++                }
++                final IspStatusEntry[][] got = new IspStatusEntry[1][];
++                final IspPipeline p = pipeline;
++                bg.post(() -> {
++                    try {
++                        got[0] = service().getStatus(p.index);
++                    }
++                    catch(Exception e) {
++                        Log.w(TAG, "status: " + e);
++                    }
++                    ui.post(() -> {
++                        if( got[0] != null && p == pipeline )
++                            onStatus(got[0]);
++                    });
++                });
++                ui.postDelayed(this, 1000);
++            }
++        }, 200);
++    }
++
++    private void onStatus(IspStatusEntry[] st) {
++        statusList = Arrays.asList(st);
++        status.clear();
++        for(IspStatusEntry e : st)
++            status.put(e.key, e.text);
++        long frames = parse(status.get("frames"));
++        long now = SystemClock.elapsedRealtime();
++        if( lastFrames >= 0 && frames >= lastFrames && now > lastFramesTime )
++            fps = (frames - lastFrames) * 1000.0 / (now - lastFramesTime);
++        lastFrames = frames;
++        lastFramesTime = now;
++        overlay.setText(String.format(Locale.US, "%.1f fps   AE mean %s, lines %s, gain %sx%s   AWB R %s B %s   CSI errors %s",
++            fps, s("ae.mean"), s("ae.lines"), s("ae.again"), s("ae.dgain"), s("awb.gain.r"), s("awb.gain.b"), s("csi.errors")));
++        if( statusTable != null )
++            fillStatus();
++        if( infoView != null )
++            infoView.setText(infoText(TABS[tab]));
++    }
++
++    private String s(String key) {
++        String v = status.get(key);
++        return v == null ? "-" : v;
++    }
++
++    private static long parse(String v) {
++        try {
++            return v == null ? -1 : Long.parseLong(v);
++        }
++        catch(NumberFormatException e) {
++            return -1;
++        }
++    }
++
++    private void toast(String msg) {
++        ui.post(() -> Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show());
++    }
++
++    // ---- control writes ----
++
++    /** One control; refresh: reload all afterwards (switches and menus change which others apply). */
++    private void set(IspControl c, long value, boolean refresh) {
++        if( refresh ) {
++            call(c.name, (s, i) -> s.setControl(i, c.id, value), this::reload);
++            return;
++        }
++        pending.put(c.id, value);
++        sendPending();
++    }
++
++    // slider moves: one write at a time, the latest value wins
++    private void sendPending() {
++        if( sending || pending.isEmpty() || pipeline == null )
++            return;
++        Map.Entry<Integer, Long> e = pending.entrySet().iterator().next();
++        pending.remove(e.getKey());
++        sending = true;
++        final int id = e.getKey();
++        final long value = e.getValue();
++        final long[] kept = { value };
++        call("set", (s, i) -> kept[0] = s.setControl(i, id, value), () -> {
++            sending = false;
++            IspControl c = find(id);
++            if( c != null )
++                c.value = kept[0];
++            sendPending();
++        });
++        if( pipeline == null )
++            sending = false;
++    }
++
++    private IspControl find(int id) {
++        for(IspControl c : controls) {
++            if( c.id == id )
++                return c;
++        }
++        return null;
++    }
++
++    private void setDefaults(List<IspControl> list) {
++        List<Integer> ids = new ArrayList<>();
++        List<Long> values = new ArrayList<>();
++        for(IspControl c : list) {
++            if( writable(c) && c.type != IspControl.TYPE_BUTTON ) {
++                ids.add(c.id);
++                values.add(c.defaultValue);
++            }
++        }
++        if( ids.isEmpty() )
++            return;
++        final int[] i = new int[ids.size()];
++        final long[] v = new long[ids.size()];
++        for(int k = 0; k < i.length; k++) {
++            i[k] = ids.get(k);
++            v[k] = values.get(k);
++        }
++        call("defaults", (s, p) -> s.setControls(p, i, v), this::reload);
++    }
++
++    private static boolean writable(IspControl c) {
++        return (c.flags & (IspControl.FLAG_READ_ONLY | IspControl.FLAG_GRABBED)) == 0;
++    }
++
++    // ---- tabs ----
++
++    private void selectTab(int index) {
++        tab = index;
++        styleTabs();
++        buildTab();
++        bodyScroll.scrollTo(0, 0);
++    }
++
++    private void styleTabs() {
++        for(int i = 0; i < tabGrid.getChildCount(); i++)
++            tabGrid.getChildAt(i).setBackgroundTintList(ColorStateList.valueOf(i == tab ? ACCENT : TAB_BG));
++    }
++
++    /** The controls of a tab. */
++    private List<IspControl> tabControls(int t) {
++        List<IspControl> out = new ArrayList<>();
++        String name = TABS[t];
++        for(IspControl c : controls) {
++            boolean sensor = isSensor(c.id);
++            boolean show;
++            switch( name ) {
++                case "Pipeline":
++                    show = c.bypass || c.id == CID_BAYER || c.block.equals("Demosaic") || c.block.equals("Scaler") || c.block.equals("Other");
++                    break;
++                case "Sensor":
++                    show = sensor;
++                    break;
++                case "Sharpen":
++                    show = c.block.equals("Sharpening");
++                    break;
++                case "CCM":
++                    show = c.block.equals("CCM") && !isMatrix(c.id);
++                    break;
++                default:
++                    show = c.block.equals(name) && !sensor;
++            }
++            if( show )
++                out.add(c);
++        }
++        return out;
++    }
++
++    private static boolean isSensor(int id) {
++        for(int s : SENSOR_CIDS) {
++            if( s == id )
++                return true;
++        }
++        return false;
++    }
++
++    private static boolean isMatrix(int id) {
++        return id >= CID_CCM_M00 && id < CID_CCM_M00 + 9;
++    }
++
++    private void buildTab() {
++        int scroll = bodyScroll.getScrollY();
++        body.removeAllViews();
++        statusTable = null;
++        infoView = null;
++        String name = TABS[tab];
++        if( pipeline == null )
++            return;
++        switch( name ) {
++            case "Status":
++                buildStatus();
++                break;
++            case "Registers":
++                buildRegisters();
++                break;
++            default: {
++                LinearLayout sec = section(TITLES[tab]);
++                if( name.equals("Pipeline") || name.equals("Sensor") )
++                    sec.addView(info(name));
++                List<IspControl> list = tabControls(tab);
++                for(IspControl c : list)
++                    sec.addView(row(c));
++                if( list.isEmpty() )
++                    sec.addView(text(activity, "No controls (block not in this bitstream)", 13, false));
++                else
++                    sec.addView(rightButton("Defaults", v -> setDefaults(list)));
++                if( name.equals("CCM") )
++                    buildMatrix();
++            }
++        }
++        bodyScroll.post(() -> bodyScroll.scrollTo(0, scroll));
++    }
++
++    private View info(String tabName) {
++        TextView t = text(activity, infoText(tabName), 12, false);
++        t.setTextColor(0xFFB0B4BA);
++        t.setPadding(0, 0, 0, dp(activity, 8));
++        infoView = t;
++        return t;
++    }
++
++    // pipeline / sensor summary; the status values refresh it each second
++    private String infoText(String tabName) {
++        StringBuilder b = new StringBuilder();
++        if( tabName.equals("Pipeline") ) {
++            b.append(pipeline.videoNode).append("   camera ").append(pipeline.cameraId).append('\n');
++            b.append("sensor ").append(pipeline.sensor.isEmpty() ? "-" : pipeline.sensor).append('\n');
++            b.append("input ").append(s("dpc.size")).append("   to the scaler ").append(s("sharp.size")).append('\n');
++            b.append("bypass requested ").append(s("bypass.req")).append(", in effect ").append(s("bypass.active"));
++        }
++        else {
++            b.append(pipeline.sensor.isEmpty() ? "no sensor bound" : pipeline.sensor).append('\n');
++            b.append("lines ").append(s("ae.lines")).append(" (").append(s("ae.lines.range")).append(")\n");
++            b.append("analog gain ").append(s("ae.again")).append(" (").append(s("ae.again.range")).append(")");
++        }
++        return b.toString();
++    }
++
++    // ---- control rows ----
++
++    private View row(IspControl c) {
++        final boolean enabled = writable(c);
++        final boolean inactive = (c.flags & IspControl.FLAG_INACTIVE) != 0;
++        // gamma: "Red Gamma Correction|1->0.1|10->1.0" arrives cut to 31 characters (V4L2 name size)
++        String label = c.bypass ? c.block + " Bypass" : c.name.contains("|") ? c.name.substring(0, c.name.indexOf('|')) + " (x0.1)" : c.name;
++        LinearLayout r = new LinearLayout(activity);
++        r.setOrientation(HORIZONTAL);
++        r.setGravity(Gravity.CENTER_VERTICAL);
++        r.setPadding(0, dp(activity, 3), 0, dp(activity, 3));
++        r.setAlpha(inactive ? 0.5f : 1f);
++        TextView lab = text(activity, label, 14, false);
++        lab.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
++        lab.setPadding(0, 0, dp(activity, 8), 0);
++        r.addView(lab, new LinearLayout.LayoutParams(dp(activity, 150), ViewGroup.LayoutParams.WRAP_CONTENT));
++
++        switch( c.type ) {
++            case IspControl.TYPE_BOOLEAN: {
++                CheckBox cb = new CheckBox(activity);
++                cb.setChecked(c.value != 0);
++                cb.setEnabled(enabled);
++                cb.setButtonTintList(ColorStateList.valueOf(ACCENT));
++                cb.setOnCheckedChangeListener((v, on) -> set(c, on ? 1 : 0, true));
++                r.addView(cb);
++                break;
++            }
++            case IspControl.TYPE_MENU:
++            case IspControl.TYPE_INTEGER_MENU: {
++                final List<Long> values = new ArrayList<>();
++                List<String> names = new ArrayList<>();
++                int sel = 0;
++                for(int i = 0; i < c.menu.length; i++) {
++                    if( c.menu[i].isEmpty() )
++                        continue;
++                    long v = c.minimum + i;
++                    if( v == c.value )
++                        sel = values.size();
++                    values.add(v);
++                    names.add(c.menu[i]);
++                }
++                Spinner sp = new Spinner(activity);
++                ArrayAdapter<String> a = new ArrayAdapter<>(activity, android.R.layout.simple_spinner_item, names);
++                a.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
++                sp.setAdapter(a);
++                sp.setSelection(sel, false);
++                sp.setEnabled(enabled);
++                sp.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
++                    @Override
++                    public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
++                        long v = values.get(position);
++                        if( v != c.value )
++                            set(c, v, true);
++                    }
++                    @Override
++                    public void onNothingSelected(AdapterView<?> parent) {
++                    }
++                });
++                r.addView(sp, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
++                break;
++            }
++            case IspControl.TYPE_BUTTON: {
++                Button b = button("Run", v -> set(c, 1, true));
++                b.setEnabled(enabled);
++                r.addView(b);
++                break;
++            }
++            default:
++                sliderRow(r, c, enabled);
++        }
++        return r;
++    }
++
++    // slider, -, value, +: the slider moves in at most SLIDER_STEPS positions, - / + and the field are exact
++    private void sliderRow(LinearLayout r, IspControl c, boolean enabled) {
++        final long step = Math.max(1, c.step);
++        final long positions = (c.maximum - c.minimum) / step;
++        final int max = (int)Math.max(1, Math.min(positions, SLIDER_STEPS));
++        final SeekBar sb = new SeekBar(activity);
++        final EditText val = new EditText(activity);
++        sb.setMax(max);
++        sb.setProgress(toProgress(c, step, positions, max, c.value));
++        sb.setEnabled(enabled);
++        sb.setProgressTintList(ColorStateList.valueOf(ACCENT));
++        sb.setThumbTintList(ColorStateList.valueOf(0xFFE0E0E0));
++        sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
++            @Override
++            public void onProgressChanged(SeekBar s, int progress, boolean fromUser) {
++                if( !fromUser )
++                    return;
++                long v = fromProgress(c, step, positions, max, progress);
++                val.setText(Long.toString(v));
++                set(c, v, false);
++            }
++            @Override
++            public void onStartTrackingTouch(SeekBar s) {
++            }
++            @Override
++            public void onStopTrackingTouch(SeekBar s) {
++            }
++        });
++        r.addView(sb, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
++
++        final Runnable[] apply = new Runnable[1];
++        apply[0] = () -> {
++            long v;
++            try {
++                v = Long.parseLong(val.getText().toString().trim());
++            }
++            catch(NumberFormatException e) {
++                val.setText(Long.toString(c.value));
++                return;
++            }
++            v = Math.max(c.minimum, Math.min(c.maximum, v));
++            val.setText(Long.toString(v));
++            sb.setProgress(toProgress(c, step, positions, max, v));
++            set(c, v, false);
++        };
++        Button minus = smallSquare("−", v -> {
++            long cur = parseOr(val, c.value);
++            val.setText(Long.toString(Math.max(c.minimum, cur - step)));
++            apply[0].run();
++        });
++        Button plus = smallSquare("+", v -> {
++            long cur = parseOr(val, c.value);
++            val.setText(Long.toString(Math.min(c.maximum, cur + step)));
++            apply[0].run();
++        });
++        val.setText(Long.toString(c.value));
++        val.setTextColor(Color.WHITE);
++        val.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
++        val.setGravity(Gravity.CENTER);
++        val.setSingleLine(true);
++        val.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_SIGNED);
++        val.setImeOptions(EditorInfo.IME_ACTION_DONE);
++        val.setBackgroundTintList(ColorStateList.valueOf(ACCENT));
++        val.setOnEditorActionListener((v, actionId, event) -> {
++            if( actionId == EditorInfo.IME_ACTION_DONE || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER) ) {
++                apply[0].run();
++                return true;
++            }
++            return false;
++        });
++        minus.setEnabled(enabled);
++        plus.setEnabled(enabled);
++        val.setEnabled(enabled);
++        r.addView(minus);
++        r.addView(val, new LinearLayout.LayoutParams(dp(activity, 84), ViewGroup.LayoutParams.WRAP_CONTENT));
++        r.addView(plus);
++    }
++
++    private static long parseOr(EditText e, long def) {
++        try {
++            return Long.parseLong(e.getText().toString().trim());
++        }
++        catch(NumberFormatException ex) {
++            return def;
++        }
++    }
++
++    private static int toProgress(IspControl c, long step, long positions, int max, long value) {
++        long pos = (value - c.minimum) / step;
++        if( positions <= max )
++            return (int)pos;
++        return (int)(pos * max / positions);
++    }
++
++    private static long fromProgress(IspControl c, long step, long positions, int max, int progress) {
++        long pos = positions <= max ? progress : (long)progress * positions / max;
++        return c.minimum + pos * step;
++    }
++
++    // ---- CCM matrix ----
++
++    private void buildMatrix() {
++        LinearLayout sec = section("Matrix (rows R G B out, columns R G B in; Q5.10, before saturation)");
++        TableLayout t = new TableLayout(activity);
++        t.setStretchAllColumns(true);
++        TableRow head = new TableRow(activity);
++        head.addView(new View(activity));
++        for(String h : new String[]{ "R in", "G in", "B in" }) {
++            TextView tv = text(activity, h, 13, false);
++            tv.setGravity(Gravity.CENTER);
++            head.addView(tv);
++        }
++        t.addView(head);
++        String[] outs = { "R out", "G out", "B out" };
++        for(int r = 0; r < 3; r++) {
++            TableRow tr = new TableRow(activity);
++            tr.setGravity(Gravity.CENTER_VERTICAL);
++            tr.addView(text(activity, outs[r], 13, false));
++            for(int col = 0; col < 3; col++) {
++                final int k = 3 * r + col;
++                IspControl c = find(CID_CCM_M00 + k);
++                LinearLayout cell = new LinearLayout(activity);
++                cell.setGravity(Gravity.CENTER_VERTICAL);
++                EditText e = new EditText(activity);
++                e.setText(c == null ? "-" : q10(c.value));
++                e.setTextColor(Color.WHITE);
++                e.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
++                e.setGravity(Gravity.CENTER);
++                e.setSingleLine(true);
++                e.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_SIGNED | InputType.TYPE_NUMBER_FLAG_DECIMAL);
++                e.setBackgroundTintList(ColorStateList.valueOf(ACCENT));
++                e.setEnabled(c != null);
++                matrix[k] = e;
++                cell.addView(smallSquare("−", v -> nudge(k, -0.01)));
++                cell.addView(e, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
++                cell.addView(smallSquare("+", v -> nudge(k, 0.01)));
++                tr.addView(cell);
++            }
++            t.addView(tr);
++        }
++        sec.addView(t);
++        LinearLayout buttons = new LinearLayout(activity);
++        buttons.addView(button("Apply", v -> applyMatrix()));
++        buttons.addView(button("Identity", v -> {
++            for(int k = 0; k < 9; k++)
++                matrix[k].setText(q10(k % 4 == 0 ? 1024 : 0));
++            applyMatrix();
++        }));
++        buttons.addView(button("Calibrated (defaults)", v -> {
++            for(int k = 0; k < 9; k++) {
++                IspControl c = find(CID_CCM_M00 + k);
++                if( c != null )
++                    matrix[k].setText(q10(c.defaultValue));
++            }
++            applyMatrix();
++        }));
++        sec.addView(buttons);
++        TextView note = text(activity, "The 9 values go to the hardware together at one frame start. Rows should sum to 1.0 to keep grey grey.", 12, false);
++        note.setTextColor(0xFFB0B4BA);
++        sec.addView(note);
++    }
++
++    private static String q10(long v) {
++        return String.format(Locale.US, "%.3f", v / 1024.0);
++    }
++
++    private void nudge(int k, double d) {
++        double v;
++        try {
++            v = Double.parseDouble(matrix[k].getText().toString().trim());
++        }
++        catch(NumberFormatException e) {
++            return;
++        }
++        matrix[k].setText(String.format(Locale.US, "%.3f", v + d));
++        applyMatrix();
++    }
++
++    private void applyMatrix() {
++        final int[] ids = new int[9];
++        final long[] values = new long[9];
++        for(int k = 0; k < 9; k++) {
++            double v;
++            try {
++                v = Double.parseDouble(matrix[k].getText().toString().trim());
++            }
++            catch(NumberFormatException e) {
++                toast("matrix: not a number");
++                return;
++            }
++            ids[k] = CID_CCM_M00 + k;
++            values[k] = Math.max(-32768, Math.min(32767, Math.round(v * 1024)));
++        }
++        call("matrix", (s, p) -> s.setControls(p, ids, values), this::reload);
++    }
++
++    // ---- Status ----
++
++    private void buildStatus() {
++        LinearLayout sec = section("Status (every second)");
++        statusTable = new TableLayout(activity);
++        statusTable.setColumnStretchable(1, true);
++        sec.addView(statusTable);
++        LinearLayout buttons = new LinearLayout(activity);
++        buttons.addView(button("Clear CSI-2 errors", v -> call("clear", (s, p) -> s.clearErrors(p), null)));
++        sec.addView(buttons);
++        statusShape = null;
++        fillStatus();
++    }
++
++    /*
++     * Each second: only the values change, so set their text. The table is built again only when the rows change
++     * (2026-12-19: rebuilding ~60 views every second cost the UI thread ~115 ms/s and OpenCamera's own buttons,
++     * e.g. the photo/video switch, missed taps while the Status tab was shown).
++     */
++    private String statusShape;                     // groups + labels the table was built for
++    private final List<TextView> statusValues = new ArrayList<>();
++
++    private void fillStatus() {
++        StringBuilder shape = new StringBuilder();
++        for(IspStatusEntry e : statusList)
++            shape.append(e.group).append('|').append(e.label).append('\n');
++        if( shape.toString().equals(statusShape) && statusValues.size() == statusList.size() ) {
++            for(int i = 0; i < statusList.size(); i++) {
++                TextView v = statusValues.get(i);
++                String t = statusList.get(i).text;
++                if( !t.contentEquals(v.getText()) )
++                    v.setText(t);
++            }
++            return;
++        }
++        statusShape = shape.toString();
++        statusValues.clear();
++        statusTable.removeAllViews();
++        String group = null;
++        for(IspStatusEntry e : statusList) {
++            if( !e.group.equals(group) ) {
++                group = e.group;
++                TextView g = text(activity, group, 13, true);
++                g.setTextColor(ACCENT);
++                g.setPadding(0, dp(activity, 6), 0, 0);
++                statusTable.addView(g);
++            }
++            TableRow tr = new TableRow(activity);
++            TextView l = text(activity, e.label, 13, false);
++            l.setPadding(dp(activity, 8), 0, dp(activity, 12), 0);
++            TextView v = text(activity, e.text, 13, false);
++            v.setTypeface(Typeface.MONOSPACE);
++            statusValues.add(v);
++            tr.addView(l);
++            tr.addView(v);
++            statusTable.addView(tr);
++        }
++    }
++
++    // ---- Registers ----
++
++    private void buildRegisters() {
++        LinearLayout sec = section("Registers (debuggable builds)");
++        final Spinner blk = new Spinner(activity);
++        List<String> names = new ArrayList<>();
++        for(int i = 0; i < REG_BLOCKS.length; i++)
++            names.add(String.format(Locale.US, "%s  0x%05x", REG_BLOCKS[i], REG_BASES[i]));
++        ArrayAdapter<String> a = new ArrayAdapter<>(activity, android.R.layout.simple_spinner_item, names);
++        a.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
++        blk.setAdapter(a);
++        sec.addView(blk);
++
++        LinearLayout line = new LinearLayout(activity);
++        line.setGravity(Gravity.CENTER_VERTICAL);
++        final EditText off = hexField("0");
++        final EditText val = hexField("");
++        line.addView(text(activity, "offset 0x", 14, false));
++        line.addView(off, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
++        line.addView(text(activity, "  value 0x", 14, false));
++        line.addView(val, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f));
++        sec.addView(line);
++
++        final TextView dump = text(activity, "", 12, false);
++        dump.setTypeface(Typeface.MONOSPACE);
++        LinearLayout buttons = new LinearLayout(activity);
++        buttons.addView(button("Read", v -> {
++            final int o = REG_BASES[blk.getSelectedItemPosition()] + hex(off);
++            final int[] got = new int[1];
++            call("read", (s, p) -> got[0] = s.readRegister(p, o), () -> val.setText(String.format("%08x", got[0])));
++        }));
++        buttons.addView(button("Write", v -> {
++            final int o = REG_BASES[blk.getSelectedItemPosition()] + hex(off);
++            final int w = hex(val);
++            call("write", (s, p) -> s.writeRegister(p, o, w), null);
++        }));
++        buttons.addView(button("Dump 64", v -> {
++            final int base = REG_BASES[blk.getSelectedItemPosition()];
++            final StringBuilder sb = new StringBuilder();
++            call("dump", (s, p) -> {
++                for(int i = 0; i < 64; i++) {
++                    if( i % 4 == 0 )
++                        sb.append(String.format(Locale.US, "%05x:", base + 4 * i));
++                    sb.append(String.format(Locale.US, " %08x", s.readRegister(p, base + 4 * i)));
++                    if( i % 4 == 3 )
++                        sb.append('\n');
++                }
++            }, () -> dump.setText(sb.toString()));
++        }));
++        sec.addView(buttons);
++        sec.addView(dump);
++    }
++
++    private EditText hexField(String init) {
++        EditText e = new EditText(activity);
++        e.setText(init);
++        e.setTextColor(Color.WHITE);
++        e.setSingleLine(true);
++        e.setTypeface(Typeface.MONOSPACE);
++        e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
++        e.setBackgroundTintList(ColorStateList.valueOf(ACCENT));
++        return e;
++    }
++
++    private static int hex(EditText e) {
++        try {
++            return (int)Long.parseLong(e.getText().toString().trim().replace("0x", ""), 16);
++        }
++        catch(NumberFormatException ex) {
++            return 0;
++        }
++    }
++
++    // ---- small views ----
++
++    private LinearLayout section(String title) {
++        TextView t = text(activity, title, 15, false);
++        t.setPadding(dp(activity, 4), dp(activity, 6), 0, dp(activity, 4));
++        body.addView(t);
++        LinearLayout sec = new LinearLayout(activity);
++        sec.setOrientation(VERTICAL);
++        int p = dp(activity, 10);
++        sec.setPadding(p, p, p, p);
++        GradientDrawable bgd = new GradientDrawable();
++        bgd.setColor(SECTION_BG);
++        bgd.setCornerRadius(dp(activity, 4));
++        sec.setBackground(bgd);
++        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
++        lp.setMargins(0, 0, 0, dp(activity, 10));
++        body.addView(sec, lp);
++        return sec;
++    }
++
++    private View rightButton(String s, View.OnClickListener l) {
++        LinearLayout r = new LinearLayout(activity);
++        r.setGravity(Gravity.END);
++        r.addView(button(s, l));
++        return r;
++    }
++
++    private Button button(String s, View.OnClickListener l) {
++        Button b = new Button(activity);
++        b.setText(s);
++        b.setAllCaps(false);
++        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
++        b.setTextColor(Color.WHITE);
++        b.setBackgroundTintList(ColorStateList.valueOf(TAB_BG));
++        b.setOnClickListener(l);
++        return b;
++    }
++
++    private Button smallSquare(String s, View.OnClickListener l) {
++        Button b = button(s, l);
++        b.setMinWidth(0);
++        b.setMinimumWidth(0);
++        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
++        b.setLayoutParams(new LinearLayout.LayoutParams(dp(activity, 44), dp(activity, 44)));
++        b.setPadding(0, 0, 0, 0);
++        return b;
++    }
++
++    private static TextView text(Context ctx, String s, int sp, boolean bold) {
++        TextView t = new TextView(ctx);
++        t.setText(s);
++        t.setTextColor(Color.WHITE);
++        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
++        if( bold )
++            t.setTypeface(Typeface.DEFAULT_BOLD);
++        return t;
++    }
++
++    private static int dp(Context ctx, int dp) {
++        return (int)(dp * ctx.getResources().getDisplayMetrics().density + 0.5f);
++    }
++}
+diff -ruN a/app/src/main/java/net/sourceforge/opencamera/MainActivity.java b/app/src/main/java/net/sourceforge/opencamera/MainActivity.java
+--- a/app/src/main/java/net/sourceforge/opencamera/MainActivity.java	2026-12-19 15:25:48.910243702 -0500
++++ b/app/src/main/java/net/sourceforge/opencamera/MainActivity.java	2026-12-19 15:25:48.908243710 -0500
+@@ -108,6 +108,8 @@
+ /** The main Activity for Open Camera.
+  */
+ public class MainActivity extends AppCompatActivity implements PreferenceFragment.OnPreferenceStartFragmentCallback {
++    private net.sourceforge.opencamera.d9isp.IspPanel ispPanel; // AOSP ZynqMP d9ISP panel (null: no d9ISP HAL)
++
+     private static final String TAG = "MainActivity";
+ 
+     private static int activity_count = 0;
+@@ -257,6 +259,8 @@
+         super.onCreate(savedInstanceState);
+ 
+         setContentView(R.layout.activity_main);
++        // AOSP ZynqMP (2026-12-17): d9ISP panel right of the preview, when the device has the d9ISP HAL
++        ispPanel = net.sourceforge.opencamera.d9isp.IspPanel.attach(this);
+         PreferenceManager.setDefaultValues(this, R.xml.preferences, false); // initialise any unset preferences to their default values
+         if( MyDebug.LOG )
+             Log.d(TAG, "onCreate: time after setting default preference values: " + (System.currentTimeMillis() - debug_time));
+@@ -5050,6 +5054,9 @@
+     }
+ 
+     void cameraSetup() {
++        // AOSP ZynqMP: the d9ISP panel follows the open camera (shown only for a d9ISP pipeline)
++        if( ispPanel != null && preview.getCameraController() != null )
++            ispPanel.onCameraOpened(preview.getCameraId());
+         long debug_time = 0;
+         if( MyDebug.LOG ) {
+             Log.d(TAG, "cameraSetup");

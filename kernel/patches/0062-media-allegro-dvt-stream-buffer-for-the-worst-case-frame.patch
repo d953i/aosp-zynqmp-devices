@@ -1,0 +1,26 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] media: allegro-dvt: stream buffer for the worst-case frame
+
+The size of the capture buffers counted 256 bytes per macroblock, the luma samples only. A noisy picture after a
+quiet one (rate control at a low QP) needs more: "failed to encode frame: stream buffer overflow (88)", the buffer
+comes back with an error and Android's encoder stops: screenrecord of a dark camera preview ended at the camera
+switch, at every bit rate from 8 to 40 Mbit/s (KV260, 1280x720, 2026-12-22). Count the largest macroblock H.264
+allows, 3200 bits: 1.4 MB per buffer at 1280x720 (was 0.9 MB), 3.3 MB at 1920x1080 (was 2.1 MB).
+
+---
+--- a/drivers/media/platform/allegro-dvt/allegro-core.c
++++ b/drivers/media/platform/allegro-dvt/allegro-core.c
+@@ -529,7 +529,12 @@
+ 	unsigned int offset = ENCODER_STREAM_OFFSET;
+ 	unsigned int num_blocks = DIV_ROUND_UP(width, SIZE_MACROBLOCK) *
+ 					DIV_ROUND_UP(height, SIZE_MACROBLOCK);
+-	unsigned int pcm_size = SZ_256;
++	/*
++	 * Largest macroblock in H.264: 3200 bits (I_PCM 4:2:0 8 bit is 384 bytes
++	 * plus syntax). SZ_256 covers the luma samples only: a noisy frame after
++	 * a quiet scene (low QP) did not fit, "stream buffer overflow".
++	 */
++	unsigned int pcm_size = 3200 / BITS_PER_BYTE;
+ 	unsigned int partition_table = SZ_256;
+ 
+ 	return round_up(offset + num_blocks * pcm_size + partition_table, 32);

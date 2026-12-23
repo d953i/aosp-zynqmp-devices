@@ -1,4 +1,4 @@
-# Android 17 for the AMD ZCU104 board: SD card
+# Android 17 for the AMD ZCU104 / Kria KV260 boards: SD card
 
 | | |
 |---|---|
@@ -31,6 +31,8 @@ Both scripts only offer removable/USB/SD disks up to 512 GB, never the system di
 
 ## 2. Boot the board
 
+**ZCU104:**
+
 1. Power off. Put the card in the ZCU104 SD card slot.
 2. Boot mode switch **SW6 = SD**: switch 1 ON, switches 2, 3, 4 OFF (mode 1110, UG1267 "SW6").
 3. DisplayPort monitor on the DP connector, Ethernet cable (DHCP), USB keyboard/mouse on the USB 3.0 port
@@ -39,18 +41,23 @@ Both scripts only offer removable/USB/SD disks up to 512 GB, never the system di
    on Windows usually the lowest-numbered of the board's three COM ports).
 5. Power on. The first boot formats the data partition and takes a few minutes; later boots are faster.
 
+**KV260:** the board boots from QSPI, so our boot firmware (`BOOT.BIN` of `a17_5_bootfw.sh kv260`) must be in the
+SOM's QSPI first (once). Then: card into the carrier's microSD slot, DisplayPort monitor, Ethernet, USB
+keyboard/mouse, power on. There is no boot mode switch. Console: the carrier's micro-USB JTAG/UART connector, 115200
+8N1.
+
 ADB over Ethernet: `adb connect <board IP>:5555` (IP from the console: `ip addr show eth0`, or from your router).
 
 ## What is on the card
 
 | # | Partition | Size | Contents |
 |---|---|---|---|
-| 1 | boot | 128 MiB | FAT32 with `BOOT.BIN` (FSBL, PMU firmware, TF-A, U-Boot; no FPGA bitstream) |
+| 1 | boot | 128 MiB | FAT32 with `BOOT.BIN` (FSBL, PMU firmware, TF-A, U-Boot; ZCU104 with a PL design: + the bitstream). KV260: `BOOT.BIN` here is only a copy (the board boots from QSPI), `pl.bin` + `pl.scr` are the PL design |
 | 2 | misc | 1 MiB | A/B boot control (U-Boot, update_engine) |
 | 3, 4 | boot_a, boot_b | 64 MiB | kernel + ramdisk (both slots the same: the board boots a, falls back to b) |
 | 5, 6 | vendor_boot_a, vendor_boot_b | 32 MiB | device tree + first-stage fstab (both slots) |
 | 7 | metadata | 16 MiB | Android system metadata (formatted on first boot) |
-| 8 | super | 8 GiB | system, vendor, system_ext, product (slots a and b) |
+| 8 | super | 8 GiB | system, vendor, system_ext, product (slots a and b; downloaded release images: slot a only, an update fills b) |
 | 9 | userdata | @@USERDATA@@ | /data (formatted on first boot) |
 
 Built with `_build_scripts/_configs_zynqmp_aosp17` (`a17_6_build.sh`, `a17_7_sd_images.sh`).

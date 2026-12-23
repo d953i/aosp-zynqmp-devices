@@ -16,6 +16,8 @@
 # the board's generic vendor/amd/<board>/bootfw/BOOT.BIN (a17_5_bootfw.sh).
 # Usage: device/amd/scripts/a17_7_sd_images.sh [target, default zcu104]   (env: AOSP, default the tree this script
 #        is in)
+#        SUPER_SLOTS=a   super.img with slot a only (default ab): the card .zip is half the size, for downloads (a GitHub
+#                        release file must be below 2 GiB); slot b stays empty until an update or the flash script fills it
 # The images are read from out_amd_<target>/target/product/<device> (a17_6_build.sh; checked against its
 # previous_build_config.mk). Output on the terminal and in out_amd_<target>/a17_sd_images.log.
 
@@ -43,6 +45,14 @@ for f in boot.img vendor_boot.img super.img; do [ -f $P/$f ] || { echo "missing 
 [ -f $BOOTBIN ] || { echo "missing $BOOTBIN (a17_5_bootfw.sh $PRODUCT)"; exit 1; }
 rm -rf $O; mkdir -p $O
 cp -f $P/boot.img $P/vendor_boot.img $BOOTBIN $O/
+# KV260 PL design (2026-12-17, kv260_pl.conf): pl.bin + pl.scr from a17_5_bootfw.sh for the card's FAT partition (the
+# QSPI U-Boot loads the bitstream from there); none for a CPU-only build
+PLF=
+if [ -d $AOSP/vendor/amd/$DEVICE/bootfw/pl ]; then
+    cp -f $AOSP/vendor/amd/$DEVICE/bootfw/pl/pl.bin $AOSP/vendor/amd/$DEVICE/bootfw/pl/pl.scr $O/
+    PLF="pl.bin pl.scr"
+    echo "PL design files: $PLF ($(grep -m1 '^#' $AOSP/vendor/amd/$DEVICE/bootfw/pl/pl.cmd))"
+fi
 # super.img with BOTH slots filled (system_a and system_b, ... the same images): the build's super.img has only
 # slot a (its _b partitions are empty, for an OTA to fill), so a board falling back to slot b had nothing to boot.
 # Same lpmake arguments as the build (build_super_image.py), only with _b sized and imaged like _a. Sparse
@@ -53,7 +63,7 @@ imgsize() {   # unpacked size: Android sparse image -> blocks * block size, else
         echo $(( $(od -An -tu4 -j12 -N4 $1) * $(od -An -tu4 -j16 -N4 $1) ))
     else stat -c %s $1; fi
 }
-if [ "$(mi ab_update)" = true ] && [ "$(mi dynamic_partition_retrofit)" != true ] && [ "$(mi super_block_devices)" = super ]; then
+if [ "${SUPER_SLOTS:-ab}" = ab ] && [ "$(mi ab_update)" = true ] && [ "$(mi dynamic_partition_retrofit)" != true ] && [ "$(mi super_block_devices)" = super ]; then
     LPARGS="--metadata-size 65536 --super-name super --metadata-slots 3 --device super:$(mi super_super_device_size)"
     [ "$(mi virtual_ab)" = true ] && [ "$(mi virtual_ab_retrofit)" != true ] && LPARGS="$LPARGS --virtual-ab"
     for g in $(mi super_partition_groups); do
@@ -69,7 +79,7 @@ if [ "$(mi ab_update)" = true ] && [ "$(mi dynamic_partition_retrofit)" != true 
         { cat $T/a17_lpmake.log; echo "lpmake failed (super.img with both slots)"; exit 1; }
     echo "super.img: slots a and b filled ($(stat -c %s $O/super.img) bytes sparse)"
 else
-    echo "not a plain A/B super ($(mi ab_update)/$(mi dynamic_partition_retrofit)): build's super.img as is (slot a)"
+    echo "SUPER_SLOTS=${SUPER_SLOTS:-ab}, A/B $(mi ab_update), retrofit $(mi dynamic_partition_retrofit): build's super.img as is (slot a)"
     cp -f $P/super.img $O/super.img
 fi
 cp -f $SRC/a17_sd_install.sh $O/
@@ -80,12 +90,13 @@ sed 's/\r*$/\r/' $SRC/fastboot/a17_fastboot_flash.cmd > $O/a17_fastboot_flash.cm
 # updates with the card in a reader: only the partitions asked for (Linux; Windows files with CRLF)
 cp -f $SRC/sdcard/a17_sd_update.sh $O/; chmod +x $O/a17_sd_update.sh
 for f in update_sd_windows.cmd a17_sd_update.ps1; do sed 's/\r*$/\r/' $SRC/sdcard/$f > $O/$f; done
-( cd $O && sha256sum boot.img vendor_boot.img super.img BOOT.BIN > SHA256SUMS )
+( cd $O && sha256sum boot.img vendor_boot.img super.img BOOT.BIN $PLF > SHA256SUMS )
 {
     echo "PRODUCT=$PRODUCT"
     echo "FINGERPRINT=$(cat $P/build_fingerprint-$PRODUCT.txt 2>/dev/null || cat $P/build_fingerprint.txt)"
     echo "DATE=$(date -r $P/super.img '+%Y-%m-%d %H:%M %Z')"
     echo "BOOTBIN=$BOOTBIN"
+    [ -z "$PLF" ] || echo "PL=$(sed -n 's/^# \([^ ]*\) .*/\1/p;q' $AOSP/vendor/amd/$DEVICE/bootfw/pl/pl.cmd)"
     echo "CONFIG_REV=$(git -C $SRC describe --always --dirty 2>/dev/null || echo unknown)"
 } > $O/BUILD_INFO
 cat $O/BUILD_INFO

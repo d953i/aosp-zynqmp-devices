@@ -1,0 +1,1026 @@
+// SPDX-License-Identifier: GPL-2.0+
+/*
+ * KV260 PL design kv260_vcu (2026-12-17, kv260_pl.conf KV260_PL=kv260_vcu): Xilinx-Kria-CAM TRIPLE-CAM with the VCU
+ * (create_project.tcl D9ISP_TOP {ias1 rpi}, FRMBUF_CLK_MHZ 333.333, KV260_VCU 1; build Kria-TRIPLE-CAM_ccm). An overlay
+ * on the kernel's KV260 trees: kernel/patches/0037 builds zynqmp-sm-k26-revA-sck-kv-g-revB-vcu.dtb and
+ * zynqmp-smk-k26-revA-sck-kv-g-revB-vcu.dtb (SOM + carrier + this), a17_4_kernel.sh installs them under the plain
+ * names. The QSPI U-Boot loads the bitstream from the SD card first (pl.scr, bootfw/kv260/board.sh): without it these
+ * nodes hang the bus.
+ *
+ * VCU (as triple-cam-top-vcu.dts of the KV260 Ubuntu image, _build_scripts linux-xlnx-6.18; the same block as the
+ * ZCU104's zcu104_vcu design, zynqmp-zcu104-revC-vcu.dts):
+ *   0x80000000 1 MB on M_AXI_HPM0_LPD (32 bit, 100 MHz = the VCU's AXI-Lite clock): encoder MCU SRAM +0, encoder
+ *     +0x9000, decoder +0x20000, VCU_SLCR +0x40000, logicore settings +0x41000
+ *   encoder 0/1 -> HP0/HP1, decoder 0/1 -> HP2/HP3, MCU -> HPC1 (32 bit), 333.333 MHz
+ *   interrupt pl_ps_irq1[7] = SPI 111 (encoder and decoder share it)
+ *   reset EMIO GPIO 19 (gpio 97): high = VCU in reset
+ *   clocks: fb_clk, an MMCM on pl_clk0 (99.999 MHz): 333.333 AXI, 33.333 PLL reference, 100 AXI-Lite
+ * The PS-PL widths (HPM0_LPD and HPC1 32 bit) come from pl.scr; with the Kria SOM boot firmware's 128 bit the first
+ * VCU register write hangs the CPU.
+ * Drivers (built in, kernel/zynqmp_android.config): xlnx_vcu, allegro-dvt (encoder, /dev/video*, firmware al5e*.fw),
+ * AMD al5d (decoder, /dev/allegroDecodeIP, al5d*.fw; kernel/patches/0026-0028). Buffers from the default CMA area
+ * (cma= on the kernel command line, device/amd/kv260/BoardConfig.mk), as on the ZCU104: no memory-region here.
+ *
+ * Cameras (2026-12-17; as triple-cam-top.dts + triple-cam.dts + ar1335-dual.dts + ar1335-ias.dts of the KV260 Ubuntu
+ * image, copied from its running tree): three capture pipelines, each a V4L2 media device with one video node.
+ *   PL AXI IIC 0xb0000000 (SPI 93, 400 kHz) + PCA9546 mux 0x74: ch0 AP1302 ISP 0x3c (its AR1335 on IAS0), ch1 AR1335
+ *     0x36 (IAS1), ch2 IMX519 0x1a + AK7375 focus 0x0c (RPi connector, power EMIO gpio 92)
+ *   IAS1 AR1335: CSI-2 RX (RAW10) -> d9ISP top 0xb0400000 (DPC, LSC, BNR, AWB, AE, demosaic, colour matrix, gamma,
+ *     sharpening, scaler, frame buffer write); RPi IMX519: the same at 0xb0500000
+ *   IAS0 AP1302: CSI-2 RX 0xb0020000 (YUV422) -> scaler 0xa00c0000 (NV12 out) -> frame buffer write 0xa00a0000
+ *   KV260_IAS0_NO_SCALER (2026-12-22; defined by zynqmp-kv260-vcu-nosc.dtso, the overlay of the kv260_plc trees): a PL
+ *     design without the IAS0 scaler (create_project.tcl SCALER0 none, the default with KV260_PLC; build _plc5p_sz4):
+ *     CSI-2 RX 0xb0020000 (YUV422) -> frame buffer write 0xa00a0000 (YUYV / UYVY / NV16 / NV12; NV12 from the chroma
+ *     of the even lines, aosp,dma-420-from-422, patch 0061). The AP1302 scales to the size asked for.
+ *   KV260_IAS0_WR_LPD (2026-12-22; also defined by zynqmp-kv260-vcu-nosc.dtso): a PL design with all three camera
+ *     pipelines on the 333 MHz clock (create_project.tcl PIPE_CLK fb, IAS0_REG lpd; build _plc5p_333b): the IAS0
+ *     frame buffer write registers are at 0x80120000 (HPM0_LPD, next to rgba2nv12 and the compositor) instead of
+ *     0xa00a0000; nothing is left on HPM0_FPD (0xa0000000). The d9ISP tops and the receivers keep their addresses.
+ * Drivers: kernel/zynqmp_kv260_cam.config (patches 0038-0043, 0045-0047).
+ * Off 2026-12-17: "The d9ISP blocks without a V4L2 driver are /dev/uio* (generic-uio); their reset values are the
+ * calibrated defaults, the AE block drives the sensor through d9isp-ae. Formats along each pipeline are set with
+ * media-ctl, as the Ubuntu scripts (_configs_v4l2) do." Now (2026-12-17): IAS1 and RPi on the unified d9isp driver
+ * (one node per d9isp_top, as triple-cam-d9isp.dtsi; the old nodes stay below under #if 0), every block setting a
+ * V4L2 control. The camera HAL's formats are set at stream on: d9isp patch 0047, IAS0 xilinx-dma patch 0045.
+ */
+
+/dts-v1/;
+/plugin/;
+
+#include <dt-bindings/clock/xlnx-zynqmp-clk.h>
+#include <dt-bindings/gpio/gpio.h>
+
+/*
+ * Numbers of the capture nodes (2026-12-23; d9isp driver, xilinx-dma patch 0063): /dev/video0 = IAS1, the first camera
+ * of Android (camera HAL id 100 + N), so apps open the d9ISP camera first. They were in probe order, IAS0 first.
+ * Paths, not labels: an overlay's own labels would become overlay paths.
+ */
+&{/aliases} {
+	video0 = "/kv260-pl-bus/d9isp@b0400000";	/* IAS1 AR1335 */
+	video1 = "/kv260-pl-bus/d9isp@b0500000";	/* RPi connector, IMX519 */
+	video2 = "/kv260-pl-bus/video_cap_ias0";	/* IAS0 AP1302 + AR1335 */
+};
+
+&{/} {
+	/* the fb_clk outputs as fixed factors of pl0_ref: their rates follow pl_clk0, and pl0_ref keeps consumers */
+	vcu_pll_ref: vcu-pll-ref {
+		compatible = "fixed-factor-clock";
+		#clock-cells = <0>;
+		clocks = <&zynqmp_clk PL0_REF>;
+		clock-mult = <1>;
+		clock-div = <3>;
+		clock-output-names = "kv260_vcu_pll_ref";
+	};
+
+	vcu_lite_clk: vcu-lite-clk {
+		compatible = "fixed-factor-clock";
+		#clock-cells = <0>;
+		clocks = <&zynqmp_clk PL0_REF>;
+		clock-mult = <1>;
+		clock-div = <1>;
+		clock-output-names = "kv260_vcu_lite";
+	};
+
+	vcu_axi_clk: vcu-axi-clk {
+		compatible = "fixed-factor-clock";
+		#clock-cells = <0>;
+		clocks = <&zynqmp_clk PL0_REF>;
+		clock-mult = <10>;
+		clock-div = <3>;
+		clock-output-names = "kv260_vcu_axi";
+	};
+
+	/* camera clocks and supplies */
+	misc_clk_0: misc-clk-0 {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <199998000>;
+	};
+
+	misc_clk_1: misc-clk-1 {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <299997000>;
+	};
+
+	cam_clk: cam-clk {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <48000000>;
+	};
+
+	ap1302_clk: ap1302-clk {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <48000000>;
+	};
+
+	ap1302_vdd: ap1302-vdd {
+		compatible = "regulator-fixed";
+		regulator-name = "ap1302_vdd";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+	};
+
+	ap1302_vaa: ap1302-vaa {
+		compatible = "regulator-fixed";
+		regulator-name = "ap1302_vaa";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+	};
+
+	ap1302_vddio: ap1302-vddio {
+		compatible = "regulator-fixed";
+		regulator-name = "ap1302_vddio";
+		regulator-min-microvolt = <1200000>;
+		regulator-max-microvolt = <1200000>;
+	};
+
+	imx519_clk: imx519-clk {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <24000000>;
+	};
+
+	rpi_cam_pwr: rpi-cam-pwr {
+		compatible = "regulator-fixed";
+		regulator-name = "rpi_cam_pwr";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		gpio = <&gpio 92 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <20000>;
+		regulator-always-on;
+	};
+
+	imx519_vdig: imx519-vdig {
+		compatible = "regulator-fixed";
+		regulator-name = "imx519_vdig";
+		regulator-min-microvolt = <1050000>;
+		regulator-max-microvolt = <1050000>;
+		vin-supply = <&rpi_cam_pwr>;
+	};
+
+	imx519_vddl: imx519-vddl {
+		compatible = "regulator-fixed";
+		regulator-name = "imx519_vddl";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		vin-supply = <&rpi_cam_pwr>;
+	};
+
+	kv260-pl-bus {
+		compatible = "simple-bus";
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+		/* the root node has no interrupt-parent (the SoC's axi bus sets its own) */
+		interrupt-parent = <&gic>;
+
+		vcu_settings: vcu-settings@80041000 {
+			compatible = "xlnx,vcu-settings", "syscon";
+			reg = <0x0 0x80041000 0x0 0x1000>;
+		};
+
+		xlnx_vcu: vcu@80040000 {
+			compatible = "xlnx,vcu-logicoreip-1.0";
+			reg = <0x0 0x80040000 0x0 0x1000>;
+			reg-names = "vcu_slcr";
+			/* pll_ref + aclk for xlnx_vcu; the decoder child takes its core/MCU clocks by name from this node */
+			clocks = <&vcu_pll_ref>, <&vcu_lite_clk>, <&xlnx_vcu 2>, <&xlnx_vcu 3>;
+			clock-names = "pll_ref", "aclk", "vcu_core_dec", "vcu_mcu_dec";
+			#clock-cells = <1>;
+			#address-cells = <2>;
+			#size-cells = <2>;
+			ranges;
+			/* the driver releases the reset, then removes the gasket isolation (driver value 1 = running = low) */
+			reset-gpios = <&gpio 97 GPIO_ACTIVE_LOW>;
+
+			/* H.264/HEVC decoder MCU, AMD al5d (a child device of xlnx_vcu): /dev/allegroDecodeIP */
+			decoder: video-decoder@80020000 {
+				compatible = "al,al5d-1.2", "al,al5d";
+				reg = <0x0 0x80020000 0x0 0x10000>;
+				interrupts = <0 111 4>;
+			};
+		};
+
+		encoder: video-codec@80009000 {
+			compatible = "allegro,al5e-1.1", "allegro,al5e";
+			reg = <0x0 0x80009000 0x0 0x1000>,
+			      <0x0 0x80000000 0x0 0x8000>;
+			reg-names = "regs", "sram";
+			interrupts = <0 111 4>;
+			clocks = <&xlnx_vcu 0>, <&xlnx_vcu 1>,
+				 <&vcu_axi_clk>, <&vcu_axi_clk>, <&vcu_lite_clk>;
+			clock-names = "core_clk", "mcu_clk", "m_axi_core_aclk",
+				      "m_axi_mcu_aclk", "s_axi_lite_aclk";
+		};
+
+		/* ---- cameras: PL I2C and the mux ---- */
+		i2c@b0000000 {
+			compatible = "xlnx,axi-iic-2.1", "xlnx,xps-iic-2.00.a";
+			reg = <0x0 0xb0000000 0x0 0x10000>;
+			interrupts = <0 93 4>;
+			interrupt-names = "iic2intc_irpt";
+			clocks = <&misc_clk_0>;
+			clock-names = "s_axi_aclk";
+			clock-frequency = <400000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			i2c-mux@74 {
+				compatible = "nxp,pca9546";
+				reg = <0x74>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				/* IAS0: AP1302 ISP with an AR1335 */
+				i2c@0 {
+					reg = <0>;
+					#address-cells = <1>;
+					#size-cells = <0>;
+
+					isp@3c {
+						compatible = "onnn,ap1302";
+						reg = <0x3c>;
+						clocks = <&ap1302_clk>;
+						reset-gpios = <&gpio 85 GPIO_ACTIVE_LOW>;
+						standby-gpios = <&gpio 86 GPIO_ACTIVE_HIGH>;
+
+						sensors {
+							#address-cells = <1>;
+							#size-cells = <0>;
+							onnn,model = "onnn,ar1335";
+
+							sensor@0 {
+								reg = <0>;
+								vdd-supply = <&ap1302_vdd>;
+								vaa-supply = <&ap1302_vaa>;
+								vddio-supply = <&ap1302_vddio>;
+							};
+						};
+
+						ports {
+							#address-cells = <1>;
+							#size-cells = <0>;
+
+							port@2 {
+								reg = <2>;
+								ap1302_out: endpoint {
+									remote-endpoint = <&ias0_csi_in>;
+									data-lanes = <1 2 3 4>;
+								};
+							};
+						};
+					};
+				};
+
+				/* IAS1: AR1335 */
+				i2c@1 {
+					reg = <1>;
+					#address-cells = <1>;
+					#size-cells = <0>;
+
+					ar1335_ias1: ar1335_camera0@36 {
+						compatible = "onsemi,ar1335";
+						reg = <0x36>;
+						rst-gpios = <&gpio 84 GPIO_ACTIVE_LOW>;
+						clocks = <&cam_clk>;
+						clock-names = "csi_mclk";
+						csi_id = <0>;
+						mclk = <48000000>;
+						mclk_source = <0>;
+
+						ports {
+							#address-cells = <1>;
+							#size-cells = <0>;
+
+							port@0 {
+								reg = <0>;
+								ar1335_out: endpoint {
+									/* was <&ias1_csi_in> (per-block drivers, off 2026-12-17) */
+									remote-endpoint = <&d9isp_ias1_in>;
+									data-lanes = <1 2 3 4>;
+								};
+							};
+						};
+					};
+				};
+
+				/* RPi connector: IMX519 with the AK7375 focus coil */
+				i2c@2 {
+					reg = <2>;
+					#address-cells = <1>;
+					#size-cells = <0>;
+
+					imx519_focus: focus@c {
+						compatible = "asahi-kasei,ak7375";
+						reg = <0x0c>;
+						vdd-supply = <&rpi_cam_pwr>;
+						vio-supply = <&rpi_cam_pwr>;
+					};
+
+					imx519_rpi: sensor@1a {
+						compatible = "sony,imx519";
+						reg = <0x1a>;
+						clocks = <&imx519_clk>;
+						clock-names = "xclk";
+						VANA-supply = <&rpi_cam_pwr>;
+						VDIG-supply = <&imx519_vdig>;
+						VDDL-supply = <&imx519_vddl>;
+						lens-focus = <&imx519_focus>;
+
+						port {
+							imx519_out: endpoint {
+								/* was <&rpi_csi_in> (per-block drivers, off 2026-12-17) */
+								remote-endpoint = <&d9isp_rpi_in>;
+								data-lanes = <1 2>;
+								clock-noncontinuous;
+								link-frequencies = /bits/ 64 <408000000>;
+							};
+						};
+					};
+				};
+			};
+		};
+
+		/*
+		 * ---- IAS1 AR1335: d9ISP top 0xb0400000, unified d9isp driver (2026-12-17; as triple-cam-d9isp.dtsi of
+		 * the KV260 Ubuntu image) ---- One node for the whole 1 MB window: sensor -> "d9isp" subdev -> capture
+		 * node, every block setting a V4L2 control (vendor.amd.hardware.d9isp service, Open Camera's ISP panel).
+		 * aosp,*: the camera HAL's sizes (kernel patch 0047 sets sensor mode and ISP formats at stream on).
+		 */
+		d9isp_ias1: d9isp@b0400000 {
+			compatible = "d9isp,isp-1.0";
+			reg = <0x0 0xb0400000 0x0 0x100000>;
+			interrupts = <0 89 4>, <0 90 4>, <0 95 4>;
+			interrupt-names = "csi2rx", "frmbuf", "ae";
+			clocks = <&zynqmp_clk PL0_REF>, <&misc_clk_0>, <&misc_clk_1>;
+			clock-names = "lite_aclk", "dphy_clk_200M", "video_aclk";
+			demosaic-reset-gpios = <&gpio 81 GPIO_ACTIVE_LOW>;
+			gamma-reset-gpios = <&gpio 82 GPIO_ACTIVE_LOW>;
+			scaler-reset-gpios = <&gpio 80 GPIO_ACTIVE_LOW>;
+			fb-reset-gpios = <&gpio 79 GPIO_ACTIVE_LOW>;
+			xlnx,csi-pxl-format = <0x2b>;	/* RAW10 */
+			d9isp,black-level = <42>;
+			d9isp,gamma-default = <6>;	/* the curve of the calibrated IAS1 colour matrix */
+			d9isp,bnr-noise-b = <25>;
+			/* sensor modes 4:3 / 16:9 (30 fps), scaled to the HAL's size; RGB24 */
+			aosp,frame-sizes = <1920 1080  1440 1080  1280 720  960 720  640 480>;
+			aosp,frame-rates = <30>;
+			aosp,sensor-sizes = <4208 3120  3840 2160>;
+			aosp,sensor-rates = <30 30>;	/* per sensor mode (patch 0047) */
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+					data-lanes = <1 2 3 4>;
+					d9isp_ias1_in: endpoint {
+						remote-endpoint = <&ar1335_out>;
+					};
+				};
+			};
+		};
+
+#if 0	/* Off 2026-12-17: per-block drivers of IAS1 (AMD CSI-2 RX / demosaic / gamma / scaler / frmbuf, d9isp-ae,
+	 * generic-uio), replaced by the unified d9isp node above */
+		/* ---- IAS1 AR1335: d9ISP top 0xb0400000 ---- */
+		mipi_csi2_rx@b0400000 {
+			compatible = "xlnx,mipi-csi2-rx-subsystem-5.0";
+			reg = <0x0 0xb0400000 0x0 0x1000>;
+			interrupts = <0 89 4>;
+			xlnx,csi-pxl-format = <0x2b>;
+			xlnx,vfb;
+			xlnx,en-active-lanes;
+			clocks = <&zynqmp_clk PL0_REF>, <&misc_clk_0>, <&misc_clk_1>;
+			clock-names = "lite_aclk", "dphy_clk_200M", "video_aclk";
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+					data-lanes = <1 2 3 4>;
+					ias1_csi_in: endpoint {
+						remote-endpoint = <&ar1335_out>;
+					};
+				};
+
+				port@1 {
+					reg = <1>;
+					ias1_csi_out: endpoint {
+						remote-endpoint = <&ias1_dmsc_in>;
+					};
+				};
+			};
+		};
+
+		isp_info@b0402000 {
+			compatible = "xlnx,generic-uio";
+			reg = <0x0 0xb0402000 0x0 0x100>;
+		};
+
+		isp_dpc@b0410000 {
+			compatible = "xlnx,generic-uio";
+			reg = <0x0 0xb0410000 0x0 0x1000>;
+		};
+
+		isp_lsc@b0420000 {
+			compatible = "xlnx,generic-uio";
+			reg = <0x0 0xb0420000 0x0 0x8000>;
+		};
+
+		isp_bnr@b0430000 {
+			compatible = "xlnx,generic-uio";
+			reg = <0x0 0xb0430000 0x0 0x1000>;
+		};
+
+		isp_awb@b0440000 {
+			compatible = "xlnx,generic-uio";
+			reg = <0x0 0xb0440000 0x0 0x1000>;
+			interrupts = <0 94 4>;
+		};
+
+		isp_ae@b0450000 {
+			compatible = "d9isp,ae-2.0";
+			reg = <0x0 0xb0450000 0x0 0x1000>;
+			interrupts = <0 95 4>;
+			sensor = <&ar1335_ias1>;
+		};
+
+		demosaic@b0460000 {
+			compatible = "xlnx,v-demosaic-1.1", "xlnx,v-demosaic";
+			reg = <0x0 0xb0460000 0x0 0x10000>;
+			interrupts = <0 91 4>;
+			interrupt-names = "interrupt";
+			clocks = <&misc_clk_1>;
+			clock-names = "ap_clk";
+			reset-gpios = <&gpio 81 GPIO_ACTIVE_LOW>;
+			xlnx,max-width = <5120>;
+			xlnx,max-height = <4320>;
+			xlnx,s-axi-ctrl-addr-width = <6>;
+			xlnx,s-axi-ctrl-data-width = <32>;
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+					xlnx,video-width = <10>;
+					ias1_dmsc_in: endpoint {
+						remote-endpoint = <&ias1_csi_out>;
+					};
+				};
+
+				port@1 {
+					reg = <1>;
+					xlnx,video-width = <10>;
+					ias1_dmsc_out: endpoint {
+						remote-endpoint = <&ias1_gamma_in>;
+					};
+				};
+			};
+		};
+
+		isp_ccm@b0470000 {
+			compatible = "xlnx,generic-uio";
+			reg = <0x0 0xb0470000 0x0 0x1000>;
+		};
+
+		gamma_lut@b0480000 {
+			compatible = "xlnx,v-gamma-lut-1.1", "xlnx,v-gamma-lut";
+			reg = <0x0 0xb0480000 0x0 0x10000>;
+			interrupts = <0 92 4>;
+			interrupt-names = "interrupt";
+			clocks = <&misc_clk_1>;
+			clock-names = "ap_clk";
+			reset-gpios = <&gpio 82 GPIO_ACTIVE_LOW>;
+			/* the AR1335's curve (patch 0043) */
+			d9isp,gamma-default = <6>;
+			xlnx,max-width = <5120>;
+			xlnx,max-height = <4320>;
+			xlnx,s-axi-ctrl-addr-width = <13>;
+			xlnx,s-axi-ctrl-data-width = <32>;
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+					xlnx,video-width = <10>;
+					ias1_gamma_in: endpoint {
+						remote-endpoint = <&ias1_dmsc_out>;
+					};
+				};
+
+				port@1 {
+					reg = <1>;
+					xlnx,video-width = <10>;
+					ias1_gamma_out: endpoint {
+						remote-endpoint = <&ias1_scaler_in>;
+					};
+				};
+			};
+		};
+
+		isp_sharp@b0490000 {
+			compatible = "xlnx,generic-uio";
+			reg = <0x0 0xb0490000 0x0 0x1000>;
+		};
+
+		ias1_frmbuf: v_frmbuf_wr@b04a0000 {
+			compatible = "xlnx,axi-frmbuf-wr-v2.2";
+			reg = <0x0 0xb04a0000 0x0 0x10000>;
+			#dma-cells = <1>;
+			interrupts = <0 90 4>;
+			interrupt-names = "interrupt";
+			clocks = <&misc_clk_1>;
+			clock-names = "ap_clk";
+			reset-gpios = <&gpio 79 GPIO_ACTIVE_LOW>;
+			xlnx,dma-addr-width = <64>;
+			xlnx,pixels-per-clock = <2>;
+			xlnx,dma-align = <32>;
+			xlnx,max-width = <8192>;
+			xlnx,max-height = <4320>;
+			xlnx,s-axi-ctrl-addr-width = <7>;
+			xlnx,s-axi-ctrl-data-width = <32>;
+			xlnx,vid-formats = "rgb888", "bgr888", "xbgr8888", "xrgb8888", "uyvy", "y8", "vuy888",
+					   "xvuy8888", "yuyv", "nv12", "nv16", "xbgr2101010";
+		};
+
+		scaler@b04c0000 {
+			compatible = "xlnx,v-vpss-scaler-2.2";
+			reg = <0x0 0xb04c0000 0x0 0x40000>;
+			clocks = <&misc_clk_1>, <&misc_clk_1>;
+			clock-names = "aclk_axis", "aclk_ctrl";
+			reset-gpios = <&gpio 80 GPIO_ACTIVE_LOW>;
+			xlnx,num-hori-taps = <6>;
+			xlnx,num-vert-taps = <6>;
+			xlnx,pix-per-clk = <2>;
+			xlnx,max-width = <8192>;
+			xlnx,max-height = <4320>;
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+					xlnx,video-format = <2>;
+					xlnx,video-width = <8>;
+					ias1_scaler_in: endpoint {
+						remote-endpoint = <&ias1_gamma_out>;
+					};
+				};
+
+				port@1 {
+					reg = <1>;
+					xlnx,video-format = <2>;
+					xlnx,video-width = <8>;
+					ias1_scaler_out: endpoint {
+						remote-endpoint = <&ias1_vcap_in>;
+					};
+				};
+			};
+		};
+
+		video_cap {
+			compatible = "xlnx,video";
+			dmas = <&ias1_frmbuf 0>;
+			dma-names = "port0";
+			/*
+			 * For the camera HAL (kernel patches 0031, 0045): the pipeline is set at stream on, from the
+			 * sensor mode with the requested aspect ratio (4208x3120 4:3, 3840x2160 16:9, 30 fps) to the
+			 * scaler output size. RGB24 (the HAL converts it).
+			 */
+			aosp,frame-sizes = <1920 1080  1440 1080  1280 720  960 720  640 480>;
+			aosp,frame-rates = <30>;
+			aosp,sensor-sizes = <4208 3120  3840 2160>;
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+					direction = "input";
+					ias1_vcap_in: endpoint {
+						remote-endpoint = <&ias1_scaler_out>;
+					};
+				};
+			};
+		};
+#endif
+
+		/* ---- IAS0 AP1302: YUV422 CSI-2 RX, scaler, frame buffer write ---- */
+		mipi_csi2_rx@b0020000 {
+			compatible = "xlnx,mipi-csi2-rx-subsystem-5.0";
+			reg = <0x0 0xb0020000 0x0 0x1000>;
+			interrupts = <0 96 4>;
+			xlnx,csi-pxl-format = <0x1e>;
+			xlnx,vfb;
+			xlnx,en-active-lanes;
+			clocks = <&zynqmp_clk PL0_REF>, <&misc_clk_0>, <&misc_clk_1>;
+			clock-names = "lite_aclk", "dphy_clk_200M", "video_aclk";
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+					data-lanes = <1 2 3 4>;
+					xlnx,video-format = <0>;
+					ias0_csi_in: endpoint {
+						remote-endpoint = <&ap1302_out>;
+					};
+				};
+
+				port@1 {
+					reg = <1>;
+					xlnx,video-format = <0>;
+					ias0_csi_out: endpoint {
+#ifdef KV260_IAS0_NO_SCALER
+						remote-endpoint = <&ias0_vcap_in>;
+#else
+						remote-endpoint = <&ias0_scaler_in>;
+#endif
+					};
+				};
+			};
+		};
+
+#ifdef KV260_IAS0_WR_LPD
+		/* the writer's registers on the 333 MHz register bus (HPM0_LPD), next to rgba2nv12 and the compositor */
+		ias0_frmbuf: v_frmbuf_wr@80120000 {
+			compatible = "xlnx,axi-frmbuf-wr-v2.2";
+			reg = <0x0 0x80120000 0x0 0x10000>;
+#else
+		ias0_frmbuf: v_frmbuf_wr@a00a0000 {
+			compatible = "xlnx,axi-frmbuf-wr-v2.2";
+			reg = <0x0 0xa00a0000 0x0 0x10000>;
+#endif
+			#dma-cells = <1>;
+			interrupts = <0 104 4>;
+			interrupt-names = "interrupt";
+			clocks = <&misc_clk_1>;
+			clock-names = "ap_clk";
+			reset-gpios = <&gpio 88 GPIO_ACTIVE_LOW>;
+			xlnx,dma-addr-width = <64>;
+			xlnx,pixels-per-clock = <2>;
+			xlnx,dma-align = <16>;
+			xlnx,max-width = <8192>;
+			xlnx,max-height = <4320>;
+#ifdef KV260_IAS0_NO_SCALER
+			/* the writer takes the receiver's YUV 4:2:2 stream (d9isp_frmbuf_wr IN422) and writes these four only */
+			xlnx,vid-formats = "uyvy", "yuyv", "nv12", "nv16";
+#else
+			xlnx,vid-formats = "rgb888", "bgr888", "xbgr8888", "xrgb8888", "uyvy", "y8", "vuy888",
+					   "xvuy8888", "yuyv", "nv12", "nv16";
+#endif
+		};
+
+#ifndef KV260_IAS0_NO_SCALER
+		scaler@a00c0000 {
+			compatible = "xlnx,v-vpss-scaler-2.2";
+			reg = <0x0 0xa00c0000 0x0 0x40000>;
+			clocks = <&misc_clk_1>, <&misc_clk_1>;
+			clock-names = "aclk_axis", "aclk_ctrl";
+			reset-gpios = <&gpio 89 GPIO_ACTIVE_LOW>;
+			xlnx,num-hori-taps = <6>;
+			xlnx,num-vert-taps = <6>;
+			xlnx,pix-per-clk = <2>;
+			xlnx,max-width = <8192>;
+			xlnx,max-height = <4320>;
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+					xlnx,video-format = <0>;
+					xlnx,video-width = <8>;
+					ias0_scaler_in: endpoint {
+						remote-endpoint = <&ias0_csi_out>;
+					};
+				};
+
+				port@1 {
+					reg = <1>;
+					/* YUV 4:2:0 (VYYUYY8): the video node offers NV12, a camera HAL format (Linux: 0, set at run time) */
+					xlnx,video-format = <3>;
+					xlnx,video-width = <8>;
+					ias0_scaler_out: endpoint {
+						remote-endpoint = <&ias0_vcap_in>;
+					};
+				};
+			};
+		};
+#endif
+
+		video_cap_ias0 {
+			compatible = "xlnx,video";
+			dmas = <&ias0_frmbuf 0>;
+			dma-names = "port0";
+			/* camera HAL: NV12; the AP1302 outputs 1080p (its sensor entity is fixed, its output pad scales) */
+#ifdef KV260_IAS0_NO_SCALER
+			/*
+			 * No PL scaler: the AP1302's output pad scales to the size asked for (patch 0061: the size goes
+			 * upstream to the first pad that takes it), the CSI-2 receiver passes YUV 4:2:2 and the writer makes
+			 * NV12 of it (chroma of the even lines): 4:2:0 formats on the 4:2:2 media bus.
+			 */
+			aosp,dma-420-from-422;
+#endif
+			aosp,frame-sizes = <1920 1080  1280 720  640 360>;
+			aosp,frame-rates = <30>;
+			aosp,sensor-sizes = <1920 1080>;
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+					direction = "input";
+					ias0_vcap_in: endpoint {
+#ifdef KV260_IAS0_NO_SCALER
+						remote-endpoint = <&ias0_csi_out>;
+#else
+						remote-endpoint = <&ias0_scaler_out>;
+#endif
+					};
+				};
+			};
+		};
+
+		/* ---- RPi IMX519: d9ISP top 0xb0500000, unified d9isp driver (video and control on the 200 MHz clock) ---- */
+		d9isp_rpi: d9isp@b0500000 {
+			compatible = "d9isp,isp-1.0";
+			reg = <0x0 0xb0500000 0x0 0x100000>;
+			interrupts = <0 105 4>, <0 106 4>, <0 110 4>;
+			interrupt-names = "csi2rx", "frmbuf", "ae";
+			clocks = <&zynqmp_clk PL0_REF>, <&misc_clk_0>, <&misc_clk_0>;
+			clock-names = "lite_aclk", "dphy_clk_200M", "video_aclk";
+			demosaic-reset-gpios = <&gpio 95 GPIO_ACTIVE_LOW>;
+			gamma-reset-gpios = <&gpio 96 GPIO_ACTIVE_LOW>;
+			scaler-reset-gpios = <&gpio 94 GPIO_ACTIVE_LOW>;
+			fb-reset-gpios = <&gpio 93 GPIO_ACTIVE_LOW>;
+			xlnx,csi-pxl-format = <0x2b>;	/* RAW10 */
+			d9isp,black-level = <64>;
+			d9isp,gamma-default = <6>;
+			d9isp,bnr-noise-b = <120>;
+			/* IMX519 modes 2328x1748 binned 30 fps (4:3), 1920x1080 60 fps (16:9); RGB24 */
+			aosp,frame-sizes = <1920 1080  1440 1080  1280 720  960 720  640 480>;
+			aosp,frame-rates = <30>;
+			aosp,sensor-sizes = <2328 1748  1920 1080>;
+			aosp,sensor-rates = <30 60>;	/* per sensor mode (patch 0047): 16:9 sizes 60 fps, or 30 fps
+							 * (aosp,frame-rates, longer VBLANK, 2026-12-19) */
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+					data-lanes = <1 2>;
+					d9isp_rpi_in: endpoint {
+						remote-endpoint = <&imx519_out>;
+					};
+				};
+			};
+		};
+
+#if 0	/* Off 2026-12-17: per-block drivers of the RPi pipeline, replaced by the unified d9isp node above */
+		/* ---- RPi IMX519: d9ISP top 0xb0500000 (video and control on the 200 MHz clock) ---- */
+		mipi_csi2_rx@b0500000 {
+			compatible = "xlnx,mipi-csi2-rx-subsystem-5.0";
+			reg = <0x0 0xb0500000 0x0 0x1000>;
+			interrupts = <0 105 4>;
+			xlnx,csi-pxl-format = <0x2b>;
+			xlnx,vfb;
+			xlnx,en-active-lanes;
+			clocks = <&zynqmp_clk PL0_REF>, <&misc_clk_0>, <&misc_clk_0>;
+			clock-names = "lite_aclk", "dphy_clk_200M", "video_aclk";
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+					data-lanes = <1 2>;
+					rpi_csi_in: endpoint {
+						remote-endpoint = <&imx519_out>;
+					};
+				};
+
+				port@1 {
+					reg = <1>;
+					rpi_csi_out: endpoint {
+						remote-endpoint = <&rpi_dmsc_in>;
+					};
+				};
+			};
+		};
+
+		isp_info@b0502000 {
+			compatible = "xlnx,generic-uio";
+			reg = <0x0 0xb0502000 0x0 0x100>;
+		};
+
+		isp_dpc@b0510000 {
+			compatible = "xlnx,generic-uio";
+			reg = <0x0 0xb0510000 0x0 0x1000>;
+		};
+
+		isp_lsc@b0520000 {
+			compatible = "xlnx,generic-uio";
+			reg = <0x0 0xb0520000 0x0 0x8000>;
+		};
+
+		isp_bnr@b0530000 {
+			compatible = "xlnx,generic-uio";
+			reg = <0x0 0xb0530000 0x0 0x1000>;
+		};
+
+		isp_awb@b0540000 {
+			compatible = "xlnx,generic-uio";
+			reg = <0x0 0xb0540000 0x0 0x1000>;
+			interrupts = <0 109 4>;
+		};
+
+		isp_ae@b0550000 {
+			compatible = "d9isp,ae-2.0";
+			reg = <0x0 0xb0550000 0x0 0x1000>;
+			interrupts = <0 110 4>;
+			sensor = <&imx519_rpi>;
+		};
+
+		demosaic@b0560000 {
+			compatible = "xlnx,v-demosaic-1.1", "xlnx,v-demosaic";
+			reg = <0x0 0xb0560000 0x0 0x10000>;
+			interrupts = <0 107 4>;
+			interrupt-names = "interrupt";
+			clocks = <&misc_clk_0>;
+			clock-names = "ap_clk";
+			reset-gpios = <&gpio 95 GPIO_ACTIVE_LOW>;
+			xlnx,max-width = <5120>;
+			xlnx,max-height = <4320>;
+			xlnx,s-axi-ctrl-addr-width = <6>;
+			xlnx,s-axi-ctrl-data-width = <32>;
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+					xlnx,video-width = <10>;
+					rpi_dmsc_in: endpoint {
+						remote-endpoint = <&rpi_csi_out>;
+					};
+				};
+
+				port@1 {
+					reg = <1>;
+					xlnx,video-width = <10>;
+					rpi_dmsc_out: endpoint {
+						remote-endpoint = <&rpi_gamma_in>;
+					};
+				};
+			};
+		};
+
+		isp_ccm@b0570000 {
+			compatible = "xlnx,generic-uio";
+			reg = <0x0 0xb0570000 0x0 0x1000>;
+		};
+
+		gamma_lut@b0580000 {
+			compatible = "xlnx,v-gamma-lut-1.1", "xlnx,v-gamma-lut";
+			reg = <0x0 0xb0580000 0x0 0x10000>;
+			interrupts = <0 108 4>;
+			interrupt-names = "interrupt";
+			clocks = <&misc_clk_0>;
+			clock-names = "ap_clk";
+			reset-gpios = <&gpio 96 GPIO_ACTIVE_LOW>;
+			xlnx,max-width = <5120>;
+			xlnx,max-height = <4320>;
+			xlnx,s-axi-ctrl-addr-width = <13>;
+			xlnx,s-axi-ctrl-data-width = <32>;
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+					xlnx,video-width = <10>;
+					rpi_gamma_in: endpoint {
+						remote-endpoint = <&rpi_dmsc_out>;
+					};
+				};
+
+				port@1 {
+					reg = <1>;
+					xlnx,video-width = <10>;
+					rpi_gamma_out: endpoint {
+						remote-endpoint = <&rpi_scaler_in>;
+					};
+				};
+			};
+		};
+
+		isp_sharp@b0590000 {
+			compatible = "xlnx,generic-uio";
+			reg = <0x0 0xb0590000 0x0 0x1000>;
+		};
+
+		rpi_frmbuf: v_frmbuf_wr@b05a0000 {
+			compatible = "xlnx,axi-frmbuf-wr-v2.2";
+			reg = <0x0 0xb05a0000 0x0 0x10000>;
+			#dma-cells = <1>;
+			interrupts = <0 106 4>;
+			interrupt-names = "interrupt";
+			clocks = <&misc_clk_0>;
+			clock-names = "ap_clk";
+			reset-gpios = <&gpio 93 GPIO_ACTIVE_LOW>;
+			xlnx,dma-addr-width = <64>;
+			xlnx,pixels-per-clock = <2>;
+			xlnx,dma-align = <16>;
+			xlnx,max-width = <8192>;
+			xlnx,max-height = <4320>;
+			xlnx,s-axi-ctrl-addr-width = <7>;
+			xlnx,s-axi-ctrl-data-width = <32>;
+			xlnx,vid-formats = "rgb888", "bgr888", "xbgr8888", "xrgb8888", "uyvy", "y8", "vuy888",
+					   "xvuy8888", "yuyv", "nv12", "nv16", "xbgr2101010";
+		};
+
+		scaler@b05c0000 {
+			compatible = "xlnx,v-vpss-scaler-2.2";
+			reg = <0x0 0xb05c0000 0x0 0x40000>;
+			clocks = <&misc_clk_0>, <&misc_clk_0>;
+			clock-names = "aclk_axis", "aclk_ctrl";
+			reset-gpios = <&gpio 94 GPIO_ACTIVE_LOW>;
+			xlnx,num-hori-taps = <6>;
+			xlnx,num-vert-taps = <6>;
+			xlnx,pix-per-clk = <2>;
+			xlnx,max-width = <8192>;
+			xlnx,max-height = <4320>;
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+					xlnx,video-format = <2>;
+					xlnx,video-width = <8>;
+					rpi_scaler_in: endpoint {
+						remote-endpoint = <&rpi_gamma_out>;
+					};
+				};
+
+				port@1 {
+					reg = <1>;
+					xlnx,video-format = <2>;
+					xlnx,video-width = <8>;
+					rpi_scaler_out: endpoint {
+						remote-endpoint = <&rpi_vcap_in>;
+					};
+				};
+			};
+		};
+
+		video_cap_rpi {
+			compatible = "xlnx,video";
+			dmas = <&rpi_frmbuf 0>;
+			dma-names = "port0";
+			/* camera HAL: IMX519 modes 2328x1748 binned 30 fps (4:3), 1920x1080 60 fps (16:9); RGB24 */
+			aosp,frame-sizes = <1920 1080  1440 1080  1280 720  960 720  640 480>;
+			aosp,frame-rates = <30>;
+			aosp,sensor-sizes = <2328 1748  1920 1080>;
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+					direction = "input";
+					rpi_vcap_in: endpoint {
+						remote-endpoint = <&rpi_scaler_out>;
+					};
+				};
+			};
+		};
+#endif
+	};
+};

@@ -1,0 +1,73 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] Android.bp: build Open Camera in AOSP (android_app, prebuilt AndroidX)
+
+The Gradle project app/src/main as an android_app with AOSP 17 prebuilt AndroidX (appcompat, core, activity,
+exifinterface, annotation): /product/app/OpenCamera for the AMD ZynqMP boards. The manifest gets package=
+(Gradle: namespace); minSdk 24, as the prebuilt appcompat 1.8. 2026-12-17.
+
+diff --git a/Android.bp b/Android.bp
+new file mode 100644
+index 0000000..13a1f11
+--- /dev/null
++++ b/Android.bp
+@@ -0,0 +1,49 @@
++// Open Camera (net.sourceforge.opencamera, GPL-3.0, https://opencamera.org.uk) built in AOSP for the AMD ZynqMP
++// boards: the Gradle project's app/src/main as an android_app with AOSP's prebuilt AndroidX libraries.
++// Added by device/amd patches/vendor/amd/external/opencamera (a17_3_prep_device.sh), 2026-12-17.
++
++package {
++    default_applicable_licenses: ["vendor_amd_external_opencamera_license"],
++}
++
++license {
++    name: "vendor_amd_external_opencamera_license",
++    visibility: [":__subpackages__"],
++    license_kinds: [
++        "SPDX-license-identifier-GPL-3.0",
++        "SPDX-license-identifier-Apache-2.0", // Material Design icons
++    ],
++    license_text: [
++        "gpl-3.0.txt",
++        "google_material_design_icons_LICENSE-2.0.txt",
++    ],
++}
++
++android_app {
++    name: "OpenCamera",
++    srcs: ["app/src/main/java/**/*.java"],
++    resource_dirs: ["app/src/main/res"],
++    asset_dirs: ["app/src/main/assets"],
++    manifest: "app/src/main/AndroidManifest.xml",
++    static_libs: [
++        "androidx.annotation_annotation",
++        "androidx.activity_activity",
++        "androidx.appcompat_appcompat",
++        "androidx.core_core",
++        "androidx.exifinterface_exifinterface",
++    ],
++    sdk_version: "current",
++    min_sdk_version: "24", // AOSP 17 prebuilt appcompat 1.8: minSdk 24 (Gradle: 23)
++    target_sdk_version: "36",
++    product_specific: true,
++    certificate: "platform",
++    privileged: false,
++    dex_preopt: {
++        enabled: false,
++    },
++    optimize: {
++        enabled: false,
++    },
++    aaptflags: ["--auto-add-overlay"],
++    javacflags: ["-Xlint:-deprecation"],
++}
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index d3c76aa..ada3c51 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -1,5 +1,6 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <manifest xmlns:android="http://schemas.android.com/apk/res/android"
++    package="net.sourceforge.opencamera"
+     xmlns:tools="http://schemas.android.com/tools"
+     android:versionCode="97"
+     android:versionName="1.57"

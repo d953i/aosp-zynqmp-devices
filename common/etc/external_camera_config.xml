@@ -21,9 +21,15 @@
             <!-- width/height must be increasing, fpsBound must be decreasing-->
             <!-- Was 640x480@30, 1280x720@15, 1920x1080@10 (AOSP sample). Raised 2026-12-16 for the HDMI input of
                  the ZCU104 TRD (scaled by the VPSS, NV12, 60/30 fps): the HAL streams the lowest rate >= 30. -->
+            <!-- Off 2026-12-19 (KV260 IMX519: its 16:9 sensor mode runs at 60 fps, the HAL dropped every 16:9 size):
             <Limit width="640" height="480" fpsBound="60.0"/>
             <Limit width="1280" height="720" fpsBound="31.0"/>
             <Limit width="1920" height="1080" fpsBound="30.0"/>
+            -->
+            <!-- 60 fps up to 1920x1080 (2026-12-19): the KV260 IMX519 16:9 sizes report 60 fps (d9isp aosp,sensor-rates);
+                 sources with 60 and 30 still stream at the lowest rate >= 30 by default. Since the same day the d9isp
+                 also offers 30 fps on those sizes (longer sensor VBLANK), so 30 fps requests are met there. -->
+            <Limit width="1920" height="1080" fpsBound="60.0"/>
             <!-- image size larger than the last entry will not be supported-->
         </FpsList>
     </Device>

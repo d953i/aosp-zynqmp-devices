@@ -1,0 +1,7 @@
+# d9ISP HAL (shared/d9isp): the d9isp video nodes are /dev/video* system:camera 0660 (ueventd.common.rc).
+# SYS_ADMIN: the driver's raw register ioctls want it (the service allows them on debuggable builds only).
+service vendor.d9isp-hal /vendor/bin/hw/vendor.amd.hardware.d9isp-service
+    class hal
+    user system
+    group system camera
+    capabilities SYS_ADMIN

@@ -1,0 +1,18 @@
+Subject: arm64: dts: xilinx: build the KV260 device trees with the kv260_vcu PL design
+
+KV260 (production SOM sm / starter-kit SOM smk + carrier revB) with the overlay of the kv260_vcu PL design
+(kernel/files/.../zynqmp-kv260-vcu.dtso: VCU encoder + decoder; KV260_PL=kv260_vcu, kv260_pl.conf).
+
+--- a/arch/arm64/boot/dts/xilinx/Makefile
++++ b/arch/arm64/boot/dts/xilinx/Makefile
+@@ -33,6 +33,10 @@
+ dtb-$(CONFIG_ARCH_ZYNQMP) += zynqmp-smk-k26-revA-sck-kv-g-revA.dtb
+ zynqmp-smk-k26-revA-sck-kv-g-revB-dtbs := zynqmp-smk-k26-revA.dtb zynqmp-sck-kv-g-revB.dtbo
+ dtb-$(CONFIG_ARCH_ZYNQMP) += zynqmp-smk-k26-revA-sck-kv-g-revB.dtb
++zynqmp-sm-k26-revA-sck-kv-g-revB-vcu-dtbs := zynqmp-sm-k26-revA.dtb zynqmp-sck-kv-g-revB.dtbo zynqmp-kv260-vcu.dtbo
++dtb-$(CONFIG_ARCH_ZYNQMP) += zynqmp-sm-k26-revA-sck-kv-g-revB-vcu.dtb
++zynqmp-smk-k26-revA-sck-kv-g-revB-vcu-dtbs := zynqmp-smk-k26-revA.dtb zynqmp-sck-kv-g-revB.dtbo zynqmp-kv260-vcu.dtbo
++dtb-$(CONFIG_ARCH_ZYNQMP) += zynqmp-smk-k26-revA-sck-kv-g-revB-vcu.dtb
+
+ zynqmp-sm-k26-revA-sck-kr-g-revA-dtbs := zynqmp-sm-k26-revA.dtb zynqmp-sck-kr-g-revA.dtbo
+ dtb-$(CONFIG_ARCH_ZYNQMP) += zynqmp-sm-k26-revA-sck-kr-g-revA.dtb

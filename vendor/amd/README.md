@@ -9,8 +9,10 @@ the manifest puts there. Everything board-specific that is not device configurat
 | `zcu104/kernel/` | `Image`, `Image.lz4`, `dtb/generic/`, `pl.mk`, `modules/` | `a17_4_kernel.sh` (not in git) |
 | `zcu104/bootfw/BOOT.BIN` | FSBL + PMU firmware + TF-A + U-Boot (+ the bitstream with `ZCU104_PL=zcu104_vcu`) | `a17_5_bootfw.sh zcu104` (not in git) |
 | `kv260/BoardConfigVendor.mk`, `kv260/kv260-vendor.mk` | kernel / dtb hookup | this folder |
-| `kv260/kernel/` | `Image`, `Image.lz4`, `dtb/` (both K26 SOMs on the KV260 carrier), see its README | `a17_4_kernel.sh kv260` (not in git) |
+| `kv260/kernel/` | `Image`, `Image.lz4`, `dtb/` (both K26 SOMs on the KV260 carrier), `pl.mk`, see its README | `a17_4_kernel.sh kv260` (not in git) |
 | `kv260/bootfw/BOOT.BIN` | QSPI boot firmware: FSBL + PMU firmware + TF-A + U-Boot, no bitstream | `a17_5_bootfw.sh kv260` (not in git) |
+| `kv260/bootfw/pl/` | the PL design for the SD card (`pl.bin`, `pl.scr`; `KV260_PL=kv260_plc`) | `a17_5_bootfw.sh kv260` (not in git) |
+| `kv260/firmware/` | AP1302 camera ISP firmware for the AR1335 on J7 (ON Semiconductor), see its LICENSE.txt | [Xilinx/ap1302-firmware](https://github.com/Xilinx/ap1302-firmware) |
 | `common/firmware/vcu/` | ZynqMP VCU firmware: encoder (Allegro DVT v2019.2, for the allegro-dvt driver) and decoder (AMD vcu-firmware), see its README | AMD |
 | `kernel_common` | Android common kernel android17-6.18 + `device/amd/kernel` files and patches (`.find-ignore`) | manifest + `a17_4_kernel.sh` |
 | `kernel_prebuilts/{rust-toolchain,clang-tools,build-tools}` | the kernel's Rust toolchain, bindgen, pahole (`.find-ignore`) | manifest |

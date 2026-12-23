@@ -1,0 +1,31 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] camera: external camera HAL: warn once about an fps fallback
+
+processOneCaptureRequest() logged "cannot reach fps N! Will do M instead" for every capture request whose
+AE target fps range the streaming format cannot run, i.e. ~60 lines a second when an app records at 30 fps
+from a mode that offers 60 fps only (AMD KV260 IMX519 16:9: 2261 lines in 50 s of Open Camera recording).
+The warning now comes once per requested/fallback pair. Behaviour is unchanged. Added by _configs_zynqmp_aosp17
+patches/hardware/interfaces (a17_3_prep_device.sh), 2026-12-19.
+
+diff --git a/camera/device/default/ExternalCameraDeviceSession.cpp b/camera/device/default/ExternalCameraDeviceSession.cpp
+--- a/camera/device/default/ExternalCameraDeviceSession.cpp
++++ b/camera/device/default/ExternalCameraDeviceSession.cpp
+@@ -573,8 +573,16 @@
+              *    of the webcam, a third size that's larger might be picked and runs into this
+              *    issue.
+              */
+-            ALOGW("%s: cannot reach fps %d! Will do %f instead", __FUNCTION__, fpsRange.data.i32[1],
+-                  closestFps);
++            // Once per requested/fallback pair, not for every request: an app asking 30 fps of a 60 fps only
++            // mode logged this ~60 times a second while recording (AMD KV260 IMX519 16:9, 2026-12-19).
++            static int lastWarnedFps = -1;
++            static double lastWarnedClosest = -1.0;
++            if (fpsRange.data.i32[1] != lastWarnedFps || closestFps != lastWarnedClosest) {
++                lastWarnedFps = fpsRange.data.i32[1];
++                lastWarnedClosest = closestFps;
++                ALOGW("%s: cannot reach fps %d! Will do %f instead", __FUNCTION__, fpsRange.data.i32[1],
++                      closestFps);
++            }
+             requestFpsMax = closestFps;
+         }
+ 

@@ -1,0 +1,25 @@
+Subject: arm64: dts: xilinx: build the KV260 device trees with the kv260_plc PL design
+
+KV260 (production SOM sm / starter-kit SOM smk + carrier revB) with the overlays of the kv260_vcu PL design and of
+the compositor + RGBA -> NV12 converter added on top (kernel/files/.../zynqmp-kv260-plc.dtso; KV260_PL=kv260_plc,
+kv260_pl.conf). Applies after 0037.
+
+Since 2026-12-22 the kv260_plc design has no PL scaler behind the AP1302 (IAS0), so these trees take
+zynqmp-kv260-vcu-nosc.dtbo (zynqmp-kv260-vcu.dtso with KV260_IAS0_NO_SCALER; patch 0061) in place of
+zynqmp-kv260-vcu.dtbo (was: ... zynqmp-sck-kv-g-revB.dtbo zynqmp-kv260-vcu.dtbo zynqmp-kv260-plc.dtbo). That overlay
+also has the IAS0 frame buffer write registers at 0x80120000 (KV260_IAS0_WR_LPD: all camera pipelines on the
+333 MHz clock, build Kria-TRIPLE-CAM_plc5p_333).
+
+--- a/arch/arm64/boot/dts/xilinx/Makefile
++++ b/arch/arm64/boot/dts/xilinx/Makefile
+@@ -37,6 +37,10 @@
+ dtb-$(CONFIG_ARCH_ZYNQMP) += zynqmp-sm-k26-revA-sck-kv-g-revB-vcu.dtb
+ zynqmp-smk-k26-revA-sck-kv-g-revB-vcu-dtbs := zynqmp-smk-k26-revA.dtb zynqmp-sck-kv-g-revB.dtbo zynqmp-kv260-vcu.dtbo
+ dtb-$(CONFIG_ARCH_ZYNQMP) += zynqmp-smk-k26-revA-sck-kv-g-revB-vcu.dtb
++zynqmp-sm-k26-revA-sck-kv-g-revB-plc-dtbs := zynqmp-sm-k26-revA.dtb zynqmp-sck-kv-g-revB.dtbo zynqmp-kv260-vcu-nosc.dtbo zynqmp-kv260-plc.dtbo
++dtb-$(CONFIG_ARCH_ZYNQMP) += zynqmp-sm-k26-revA-sck-kv-g-revB-plc.dtb
++zynqmp-smk-k26-revA-sck-kv-g-revB-plc-dtbs := zynqmp-smk-k26-revA.dtb zynqmp-sck-kv-g-revB.dtbo zynqmp-kv260-vcu-nosc.dtbo zynqmp-kv260-plc.dtbo
++dtb-$(CONFIG_ARCH_ZYNQMP) += zynqmp-smk-k26-revA-sck-kv-g-revB-plc.dtb
+ 
+ zynqmp-sm-k26-revA-sck-kr-g-revA-dtbs := zynqmp-sm-k26-revA.dtb zynqmp-sck-kr-g-revA.dtbo
+ dtb-$(CONFIG_ARCH_ZYNQMP) += zynqmp-sm-k26-revA-sck-kr-g-revA.dtb

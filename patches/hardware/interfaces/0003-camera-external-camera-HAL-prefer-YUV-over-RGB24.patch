@@ -1,0 +1,42 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] camera: external camera HAL: prefer YUV formats over RGB24 at the same size
+
+The d9ISP pipelines of the AMD KV260 (IAS1 AR1335, RPi IMX519) offer NV12 / NV16 / YUYV / UYVY as well as RGB24
+since 2026-12-19 (bitstreams with the scaler's 4:2:x output, d9isp driver CFG_SUB_OUT). selectV4L2Format() keeps
+the first of the formats of the chosen size unless another scores higher, and the format list is sorted by size
+only (std::sort, not stable), so it could stream RGB24, which needs a colour conversion per frame on the CPU
+(patch 0001). The format score now ranks YUV (NV12, YU12 ...) above RGB24 above MJPEG; framerate still comes
+first. Added by _configs_zynqmp_aosp17 patches/hardware/interfaces (a17_3_prep_device.sh), 2026-12-19.
+
+diff --git a/camera/device/default/ExternalCameraDeviceSession.cpp b/camera/device/default/ExternalCameraDeviceSession.cpp
+--- a/camera/device/default/ExternalCameraDeviceSession.cpp
++++ b/camera/device/default/ExternalCameraDeviceSession.cpp
+@@ -1600,19 +1600,24 @@ Status ExternalCameraDeviceSession::selectV4L2Format(
+         auto getScore = [&](const SupportedV4L2Format& f) {
+             double fps = getMaxFps(f);
+
++            // Packed RGB (V4L2_PIX_FMT_RGB24) needs a colour conversion per frame on the CPU: below the YUV formats,
++            // above MJPEG. Without this, a device offering NV12 and RGB24 at the same size got either one (the
++            // format list is sorted by size only, std::sort is not stable). AMD KV260 d9ISP pipelines, 2026-12-19.
++            int formatRank = (f.fourcc == V4L2_PIX_FMT_MJPEG) ? 0 : (f.fourcc == V4L2_PIX_FMT_RGB24) ? 1 : 2;
++
+             if (targetFps <= 0.0) {
+                 // If targetFps is 0, we only care about the highest framerate.
+                 // We fill the first two priorities with 'true' so only the FPS tie-breaker matters.
+-                return std::make_tuple(true, true, fps);
++                // (Then the format rank decides between formats of the same framerate.)
++                return std::make_tuple(true, 0, fps, formatRank);
+             }
+
+             bool meetsTarget = (fps >= targetFps);
+-            bool isBetterQuality = (f.fourcc != V4L2_PIX_FMT_MJPEG);
+
+             // Score Priority 1: Does it meet the target FPS? (true > false)
+-            // Score Priority 2: Is it a preferred format? (Non-MJPEG > MJPEG)
++            // Score Priority 2: Is it a preferred format? (YUV > RGB24 > MJPEG)
+             // Score Priority 3: What is the absolute highest framerate?
+-            return std::make_tuple(meetsTarget, isBetterQuality, fps);
++            return std::make_tuple(meetsTarget, formatRank, fps, formatRank);
+         };
+
+         // The tuple's > operator natively compares Priority 1, then 2, then 3.

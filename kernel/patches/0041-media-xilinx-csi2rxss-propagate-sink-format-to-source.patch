@@ -1,0 +1,37 @@
+Subject: [PATCH] media: xilinx-csi2rxss: propagate the sink format to the source pad
+
+xcsi2rxss_set_format() copied only width and height from the sink to the source
+pad. The source pad kept the driver's default media bus code, the first one of
+the data type (SRGGB10 for RAW10), and setting the source pad is ignored. The
+demosaic behind it takes its Bayer phase from that code, so with a sensor that
+sends another order it demosaiced one pixel off.
+
+Seen on the KV260 (2026-12-05): the AR1335 sends GRBG (its driver reports
+SGRBG10, the CSI-2 RX sink got SGRBG10), the source stayed SRGGB10, the demosaic
+ran as RGGB and a red object came out green. The core passes the pixels through
+unchanged, so the source pad now gets the whole sink format.
+
+diff -ruN a/drivers/media/platform/xilinx/xilinx-csi2rxss.c b/drivers/media/platform/xilinx/xilinx-csi2rxss.c
+--- a/drivers/media/platform/xilinx/xilinx-csi2rxss.c
++++ b/drivers/media/platform/xilinx/xilinx-csi2rxss.c
+@@ -839,13 +839,15 @@
+ 
+ 	*__format = fmt->format;
+ 
+-	/* Propagate resolution from sink to source pad */
++	/*
++	 * Propagate the format from sink to source pad. The core passes the
++	 * pixels through unchanged, so the source has the sink's media bus
++	 * code too (for RAW formats the Bayer order the demosaic needs).
++	 */
+ 	__format = __xcsi2rxss_get_pad_format(xcsi2rxss, sd_state,
+ 					      XVIP_PAD_SOURCE, fmt->which);
+-	if (__format) {
+-		__format->width = fmt->format.width;
+-		__format->height = fmt->format.height;
+-	}
++	if (__format)
++		*__format = fmt->format;
+ 
+ unlock_set_format:
+ 	mutex_unlock(&xcsi2rxss->lock);

@@ -1,0 +1,32 @@
+Subject: [PATCH] media: i2c: ar1335: no debug output
+
+The driver defines DEBUG, so every pr_debug() reaches the kernel log: each register write of a mode table (about
+600 per stream start, Android sets the mode at every stream on) and every function entry. On the KV260
+(2026-12-18) 1984 of the 2081 lines in the log buffer were ar1335 register writes, so earlier messages (errors
+included) were gone after a few stream starts. Turned off, and the "enter ar1335_set_fmt" pr_info is a pr_debug; dynamic debug still turns the messages on per call site
+when needed (CONFIG_DYNAMIC_DEBUG).
+Applies to kernel/files/drivers/media/i2c/ar1335.c after 0050 (2026-12-18).
+
+diff -ruN a/drivers/media/i2c/ar1335.c b/drivers/media/i2c/ar1335.c
+--- a/drivers/media/i2c/ar1335.c
++++ b/drivers/media/i2c/ar1335.c
+@@ -12,7 +12,8 @@
+  * http://www.gnu.org/copyleft/gpl.html
+  */
+
+-#define DEBUG
++/* Off 2026-12-18: every register write went to the kernel log (about 600 lines per stream start) */
++/* #define DEBUG */
+
+ #include <linux/clk.h>
+ #include <linux/delay.h>
+@@ -1193,7 +1194,8 @@
+     struct ar1335 *sensor = client_to_ar1335(client);
+
+     mutex_lock(&sensor->lock);
+-    pr_info("enter %s\n", __func__);
++    /* Off 2026-12-18: pr_info, one line per set_fmt (Android sets the mode at every stream on) */
++    pr_debug("enter %s\n", __func__);
+     /*
+      * A size of another mode: take that mode (the first of that size), as the VVCAM S_SENSOR_MODE ioctl would. That
+      * ioctl copies from user space, so an in-kernel caller (the d9isp driver at stream on) can only ask by size.

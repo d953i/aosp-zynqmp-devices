@@ -1,0 +1,138 @@
+Subject: [PATCH] media: xilinx-dma: NV12 from a 4:2:2 stream, the size upstream when no scaler is there
+
+The KV260 IAS0 pipeline lost its PL scaler (size): AP1302 -> CSI-2 RX -> frame buffer writer. Two things the scaler
+did for the camera HAL are done here now.
+
+1. NV12. The video node offers and accepts a pixel format only when its media bus code is the one of the subdevice
+in front of the DMA; NV12 has the 4:2:0 code, the CSI-2 receiver has the 4:2:2 one (the scaler's source pad had
+converted). The d9ISP writer (d9isp_frmbuf_wr IN422) makes 4:2:0 itself: it writes the chroma of the even lines
+only. New boolean property aosp,dma-420-from-422 on the video node: 4:2:0 formats (VYYUYY8_1X24) also match a 4:2:2
+media bus (UYVY8_1X16) when formats are enumerated, frame sizes and intervals listed and the pipeline is verified.
+
+2. Size. The auto format of 0045 gave the sensor size to the first source pad that takes it (the AP1302's output
+pad) and the video node's size to the last source pad, the scaler's. A CSI-2 receiver there keeps its sink size,
+so 1280x720 from the HAL failed the format check at stream on. When the last source pad does not take the video
+node's size, the nearest source pad upstream that does gets it (the AP1302 scales to it) and the pads below are set
+again; -EPIPE when none takes it.
+
+Without the property and with a scaler in the chain nothing changes. Applies after 0060.
+
+--- a/drivers/media/platform/xilinx/xilinx-dma.c	2026-12-22 13:35:21.694068074 -0500
++++ b/drivers/media/platform/xilinx/xilinx-dma.c	2026-12-22 13:35:21.701068046 -0500
+@@ -76,6 +76,20 @@
+ 	return media_entity_to_v4l2_subdev(remote->entity);
+ }
+ 
++/*
++ * aosp,dma-420-from-422 (video node): the frame buffer writer makes YUV 4:2:0 of a 4:2:2 stream itself (it writes the
++ * chroma of every other line), so the 4:2:0 pixel formats are offered and accepted on a 4:2:2 media bus too. For a
++ * pipeline with no scaler in front of the DMA: a YUV 4:2:2 camera on a CSI-2 receiver, NV12 for the camera HAL
++ * (KV260 IAS0: AP1302 -> CSI-2 RX -> writer, 2026-12-22).
++ */
++static bool xvip_dma_code_ok(struct xvip_dma *dma, u32 fmt_code, u32 bus_code)
++{
++	if (fmt_code == bus_code)
++		return true;
++	return fmt_code == MEDIA_BUS_FMT_VYYUYY8_1X24 && bus_code == MEDIA_BUS_FMT_UYVY8_1X16 &&
++	       of_property_present(dma->xdev->dev->of_node, "aosp,dma-420-from-422");
++}
++
+ static int xvip_dma_verify_format(struct xvip_dma *dma)
+ {
+ 	struct v4l2_subdev_format fmt = {
+@@ -92,7 +106,7 @@
+ 	if (ret < 0)
+ 		return ret == -ENOIOCTLCMD ? -EINVAL : ret;
+ 
+-	if (dma->fmtinfo->code != fmt.format.code)
++	if (!xvip_dma_code_ok(dma, dma->fmtinfo->code, fmt.format.code))
+ 		return -EINVAL;
+ 
+ 	/*
+@@ -149,7 +163,7 @@
+ 	subdev = xvip_dma_remote_subdev(&dma->pad, &fmt.pad);
+ 	if (!subdev || v4l2_subdev_call(subdev, pad, get_fmt, NULL, &fmt) < 0)
+ 		return false;
+-	return info->code == fmt.format.code;
++	return xvip_dma_code_ok(dma, info->code, fmt.format.code);
+ }
+ 
+ static int xvip_dma_enum_framesizes(struct file *file, void *fh,
+@@ -253,6 +267,9 @@
+  * format of the source pad it is linked to, each source pad the size of its sink and its own media bus code
+  * (CSI-2 receiver: the sink's; demosaic, gamma: theirs), the source pad in front of the DMA the size and media bus
+  * code of the video node (2026-12-17, KV260 camera pipelines sensor -> CSI-2 RX -> demosaic -> gamma -> scaler).
++ * When that pad does not take the size (no scaler in the chain: a CSI-2 receiver in front of the DMA), the size goes
++ * to the nearest source pad upstream that takes it (the AP1302's output pad scales) and the pads below it are set
++ * again (2026-12-22, KV260 IAS0: AP1302 -> CSI-2 RX).
+  */
+ #define XVIP_DMA_MAX_CHAIN	8
+ 
+@@ -308,8 +325,8 @@
+ 	struct device *dev = dma->xdev->dev;
+ 	struct media_pad *pad = &dma->pad;
+ 	struct v4l2_mbus_framefmt f, sz = {};
+-	bool pending = false;
+-	unsigned int i, n = 0;
++	bool pending = false, again = false;
++	unsigned int i, n = 0, top;
+ 	int ret;
+ 
+ 	if (!of_property_present(dev->of_node, "aosp,frame-sizes") || !dma->fmtinfo)
+@@ -381,8 +398,10 @@
+ 		}
+ 	}
+ 
+-	/* downstream from the head */
+-	for (i = n - 1; i-- > 0;) {
++	/* downstream from the head (a second time from the pad that scales, see below) */
++	top = n - 1;
++down:
++	for (i = top; i-- > 0;) {
+ 		struct v4l2_mbus_framefmt in, out;
+ 
+ 		ret = xvip_dma_subdev_fmt(c[i + 1].sd, c[i + 1].src, false, &in);
+@@ -425,6 +444,34 @@
+ 			in.code, out.width, out.height, out.code);
+ 	}
+ 
++	/* the last source pad did not take the video node's size: the nearest pad upstream that scales gets it */
++	if (n > 1 && !again) {
++		ret = xvip_dma_subdev_fmt(c[0].sd, c[0].src, false, &f);
++		if (ret < 0)
++			return ret;
++		if (f.width != dma->r.width || f.height != dma->r.height) {
++			for (top = 1; top < n; top++) {
++				ret = xvip_dma_subdev_fmt(c[top].sd, c[top].src, false, &f);
++				if (ret < 0)
++					return ret;
++				f.width = dma->r.width;
++				f.height = dma->r.height;
++				f.field = V4L2_FIELD_NONE;
++				ret = xvip_dma_subdev_fmt(c[top].sd, c[top].src, true, &f);
++				if (!ret && f.width == dma->r.width && f.height == dma->r.height)
++					break;
++			}
++			if (top == n) {
++				dev_err(dev, "no subdevice makes %ux%u\n", dma->r.width, dma->r.height);
++				return -EPIPE;
++			}
++			dev_dbg(dev, "%s: scales to %ux%u\n", c[top].sd->name, f.width, f.height);
++			pending = false;
++			again = true;
++			goto down;
++		}
++	}
++
+ 	/* a single subdevice (a source itself): its source pad as the video node */
+ 	if (n == 1) {
+ 		ret = xvip_dma_subdev_fmt(c[0].sd, c[0].src, false, &f);
+@@ -1080,7 +1127,7 @@
+ 			if (IS_ERR(fmt))
+ 				return PTR_ERR(fmt);
+ 
+-			if (fmt->code != dma->remote_subdev_med_bus)
++			if (!xvip_dma_code_ok(dma, fmt->code, dma->remote_subdev_med_bus))
+ 				continue;
+ 
+ 			dma->poss_v4l2_fmts[dma->poss_v4l2_fmt_cnt++] =	fmts[i];

@@ -1,0 +1,31 @@
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
+# vendor.amd.hardware.d9isp service (shared/d9isp): the d9isp video nodes' V4L2 controls
+type hal_d9isp_default, domain;
+type hal_d9isp_default_exec, exec_type, vendor_file_type, file_type;
+init_daemon_domain(hal_d9isp_default)
+
+# AIDL service vendor.amd.hardware.d9isp.IIsp/default (service_contexts). A HAL server, so system-side clients
+# (Open Camera, platform-signed: platform_app) may call it under the Treble binder rules.
+type hal_d9isp_service, hal_service_type, service_manager_type;
+typeattribute hal_d9isp_default halserverdomain;
+binder_use(hal_d9isp_default)
+add_service(hal_d9isp_default, hal_d9isp_service)
+# Off 2026-12-18: an app targeting SDK 36 runs as platform_app_36, not platform_app (Open Camera's find denied)
+#allow platform_app hal_d9isp_service:service_manager find;
+#allow platform_app hal_d9isp_default:binder { call transfer };
+allow platform_app_all hal_d9isp_service:service_manager find;
+allow platform_app_all hal_d9isp_default:binder { call transfer };
+
+# /dev/video* (video_device: all V4L2 nodes; the service keeps only those whose driver is "d9isp"): scan, open,
+# VIDIOC_QUERYCAP / QUERY_EXT_CTRL / QUERYMENU / G_EXT_CTRLS / S_EXT_CTRLS and the driver's D9ISP_IOC_G_INFO
+allow hal_d9isp_default device:dir r_dir_perms;
+allow hal_d9isp_default video_device:chr_file rw_file_perms;
+allowxperm hal_d9isp_default video_device:chr_file ioctl { 0x5600-0x56ff };
+
+# the external camera HAL's config (CameraIdOffset) in /vendor/etc
+allow hal_d9isp_default vendor_configs_file:file r_file_perms;
+
+# raw register ioctls (D9ISP_IOC_REG_READ / WRITE: CAP_SYS_ADMIN in the driver), only when ro.debuggable=1
+allow hal_d9isp_default self:global_capability_class_set sys_admin;
+get_prop(hal_d9isp_default, userdebug_or_eng_prop)
