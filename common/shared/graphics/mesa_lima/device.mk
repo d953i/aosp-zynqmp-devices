@@ -47,6 +47,11 @@ PRODUCT_VENDOR_PROPERTIES += \
 PRODUCT_VENDOR_PROPERTIES += \
     debug.sf.treat_170m_as_sRGB=1
 
+# Overscroll at the end of a list as a uniform scale instead of the stretch shader (patches/frameworks/base/0005): the
+# shader draws the list through an offscreen layer, ~33 ms per frame at 1024x768 on the Mali-400 (30 fps, 2026-12-23).
+PRODUCT_VENDOR_PROPERTIES += \
+    debug.hwui.uniform_stretch=true
+
 # OpenGL ES 3.x in software for chosen apps only: ANGLE (/system libEGL_angle, always built) on SwiftShader Vulkan.
 # Per app: settings put global angle_gl_driver_selection_pkgs <pkg>; ... angle_gl_driver_selection_values angle.
 # For apps that need ES 3 (Chromium 149 WebView without its GLES2 fallback: init.common.rc). No

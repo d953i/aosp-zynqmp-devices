@@ -1,0 +1,78 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] hwui: overscroll stretch as a uniform scale, by property
+
+Pulling a list past its end stretches it with a shader that samples the whole scrolling container from an offscreen
+layer. The Mali-400 MP2 needs ~33 ms per 1024x768 frame for that (11 ms for the same list without it): Settings went
+from 60 to 30 fps at the end of the list, with four frames queued and 105 ms from vsync to picture (2026-12-23).
+
+HWUI has a cheaper variant for low-end devices, a uniform scale of the container, but it comes with the other effects
+of ActivityManager.isHighEndGfx() = false (software drawing of system_server's windows, no synced IME animation).
+debug.hwui.uniform_stretch=true selects only the scale. StretchEffect::requiresLayer() did not look at the variant, so
+the container still went through a layer (25 ms per frame, 41 fps): the scale is only a canvas matrix, no layer needed.
+
+---diff --git a/libs/hwui/Properties.cpp b/libs/hwui/Properties.cpp
+index 5645f621c..7138cf5ea 100644
+--- a/libs/hwui/Properties.cpp
++++ b/libs/hwui/Properties.cpp
+@@ -202,6 +202,14 @@ void Properties::overrideProperty(const char* name, const char* value) {
+     ALOGD("failed overriding property %s to %s", name, value);
+ }
+ 
++void Properties::setIsHighEndGfx(bool isHighEndGfx) {
++    Properties::isHighEndGfx = isHighEndGfx;
++    stretchEffectBehavior =
++            isHighEndGfx && !base::GetBoolProperty(PROPERTY_UNIFORM_STRETCH, false)
++                    ? StretchEffectBehavior::ShaderHWUI
++                    : StretchEffectBehavior::UniformScale;
++}
++
+ ProfileType Properties::getProfileType() {
+     if (CC_UNLIKELY(sDisableProfileBars && sProfileType == ProfileType::Bars))
+         return ProfileType::None;
+diff --git a/libs/hwui/Properties.h b/libs/hwui/Properties.h
+index c3bc2ea93..a21bb2574 100644
+--- a/libs/hwui/Properties.h
++++ b/libs/hwui/Properties.h
+@@ -208,6 +208,13 @@ enum DebugLevel {
+  */
+ #define PROPERTY_IS_EMULATOR "ro.boot.qemu"
+ 
++/**
++ * Overscroll stretch as a uniform scale (as on low-end devices) instead of the stretch shader, without the other
++ * effects of ActivityManager.isHighEndGfx() = false. For GPUs that cannot redraw the scrolling container through an
++ * offscreen layer within a frame. Default is "false".
++ */
++#define PROPERTY_UNIFORM_STRETCH "debug.hwui.uniform_stretch"
++
+ /**
+  * Turns on the Skia GPU option "reduceOpsTaskSplitting" which improves GPU
+  * efficiency but may increase VRAM consumption. Default is "true".
+@@ -368,12 +375,7 @@ public:
+         return stretchEffectBehavior;
+     }
+ 
+-    static void setIsHighEndGfx(bool isHighEndGfx) {
+-        Properties::isHighEndGfx = isHighEndGfx;
+-        stretchEffectBehavior = isHighEndGfx ?
+-            StretchEffectBehavior::ShaderHWUI :
+-            StretchEffectBehavior::UniformScale;
+-    }
++    static void setIsHighEndGfx(bool isHighEndGfx);
+ 
+     static void setIsLowRam(bool isLowRam) { Properties::isLowRam = isLowRam; }
+ 
+diff --git a/libs/hwui/effects/StretchEffect.h b/libs/hwui/effects/StretchEffect.h
+index 7eb640447..3677674bd 100644
+--- a/libs/hwui/effects/StretchEffect.h
++++ b/libs/hwui/effects/StretchEffect.h
+@@ -108,7 +108,9 @@ public:
+     }
+ 
+     bool requiresLayer() const {
+-        return !isEmpty();
++        // the uniform scale is a canvas matrix (RenderNodeDrawable::setViewProperties): no layer to sample from
++        return !isEmpty() &&
++               Properties::getStretchEffectBehavior() != StretchEffectBehavior::UniformScale;
+     }
+ 
+     void clear() {

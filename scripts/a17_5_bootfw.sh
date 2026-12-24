@@ -109,6 +109,8 @@ cd $B/embeddedsw/lib/sw_apps/zynqmp_pmufw/src
 # right after it: U-Boot uses it as the serial number of a board without an ID EEPROM (u-boot-patches/0004)
 sed -i 's|^\([[:space:]]*\)\.startAddr = EFUSE_IPDISABLE,|\1.startAddr = EFUSE_BASEADDR + 0x0000100CU, /* DNA_0 */|' pm_mmio_access.c
 grep -q 'startAddr = EFUSE_BASEADDR + 0x0000100CU' pm_mmio_access.c || { echo "PMUFW: device DNA not opened for reading"; exit 1; }
+# (2026-12-23) optional: the board's own changes to the PMU firmware (in this folder of the build copy)
+if declare -F board_pmufw > /dev/null; then board_pmufw; fi
 make CFLAGS="$PMUFW_CFLAGS"
 cp executable.elf $I/pmufw.elf
 

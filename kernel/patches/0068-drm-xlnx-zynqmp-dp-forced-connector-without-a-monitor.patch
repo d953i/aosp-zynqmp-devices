@@ -1,0 +1,234 @@
+Subject: drm: xlnx: zynqmp_dp: run a connector that is forced on without a monitor
+
+video=DP-1:<mode>@60e has to give a picture with or without a DisplayPort monitor, for example for an LCD panel in the
+PL that shows the live output of the display controller. Without a monitor the driver knew no link rate, the limit for
+the pixel clock was 0 and every mode was rejected ("User-defined mode not supported"): no modes, display off. Unplugging
+the monitor reported the connector as disconnected and user space switched the display off as well.
+
+With a connector that is forced on:
+- without a monitor the modes are checked against what the PHY can do, and the 1 s wait for HPD is left out
+- unplugging the monitor is not reported, the display goes on
+- a monitor that is plugged in later gets its link started by the driver: user space sees no change and sets no mode
+
+Without the force nothing changes.
+
+--- a/drivers/gpu/drm/xlnx/zynqmp_dp.c
++++ b/drivers/gpu/drm/xlnx/zynqmp_dp.c
+@@ -370,6 +370,7 @@
+  * @edid_fail: debugfs, EDID reads fail as if the monitor did not answer
+  * @status: connection status
+  * @enabled: flag to indicate if the device is enabled
++ * @stream_mode: adjusted mode of the enabled display, to start the link of a monitor plugged in later
+  * @dpcd: DP configuration data from currently connected sink device
+  * @link_config: common link configuration between IP core and sink device
+  * @mode: current mode between IP core and sink device
+@@ -408,6 +409,7 @@
+ 
+ 	struct zynqmp_dp_train_set_priv debugfs_train_set[ZYNQMP_DP_MAX_LANES];
+ 	struct zynqmp_dp_mode mode;
++	struct drm_display_mode stream_mode;
+ 	struct zynqmp_dp_link_config link_config;
+ 	struct zynqmp_dp_test test;
+ 	struct zynqmp_dp_config config;
+@@ -1556,6 +1558,90 @@
+ 	return MODE_OK;
+ }
+ 
++/*
++ * The connector is forced on (video=<connector>:<mode>e): the display has to run without a monitor too, for example
++ * for an LCD panel in the PL that shows the live output of the display controller.
++ */
++static bool zynqmp_dp_forced_on(struct zynqmp_dp *dp)
++{
++	struct drm_connector_list_iter iter;
++	struct drm_connector *connector;
++	bool forced = false;
++
++	if (!dp->bridge.dev || !dp->bridge.encoder)
++		return false;
++
++	drm_connector_list_iter_begin(dp->bridge.dev, &iter);
++	drm_for_each_connector_iter(connector, &iter) {
++		if (drm_connector_has_possible_encoder(connector, dp->bridge.encoder) &&
++		    (connector->force == DRM_FORCE_ON ||
++		     connector->force == DRM_FORCE_ON_DIGITAL)) {
++			forced = true;
++			break;
++		}
++	}
++	drm_connector_list_iter_end(&iter);
++
++	return forced;
++}
++
++/* Wake the monitor, train the link (both only with a monitor) and start the main stream */
++static void zynqmp_dp_link_start(struct zynqmp_dp *dp)
++{
++	unsigned int i;
++	int ret = 0;
++
++	zynqmp_dp_write(dp, ZYNQMP_DP_TX_PHY_POWER_DOWN, 0);
++	if (dp->status == connector_status_connected) {
++		for (i = 0; i < 3; i++) {
++			ret = drm_dp_dpcd_writeb(&dp->aux, DP_SET_POWER,
++						 DP_SET_POWER_D0);
++			if (ret == 1)
++				break;
++			usleep_range(300, 500);
++		}
++		/* Some monitors take time to wake up properly */
++		msleep(zynqmp_dp_power_on_delay_ms);
++	}
++	if (ret != 1)
++		dev_dbg(dp->dev, "DP aux failed\n");
++	else
++		zynqmp_dp_train_loop(dp);
++	zynqmp_dp_write(dp, ZYNQMP_DP_SOFTWARE_RESET,
++			ZYNQMP_DP_SOFTWARE_RESET_ALL);
++	zynqmp_dp_write(dp, ZYNQMP_DP_MAIN_STREAM_ENABLE, 1);
++}
++
++/*
++ * Forced on: a monitor was plugged in while the display runs. User space sees no change of the connector and sets no
++ * mode, so the link is started here; the display controller is not touched and the live output goes on.
++ */
++static void zynqmp_dp_forced_plug(struct zynqmp_dp *dp)
++{
++	u8 status[DP_LINK_STATUS_SIZE];
++
++	lockdep_assert_held(&dp->lock);
++
++	if (!dp->enabled || dp->status != connector_status_connected)
++		return;
++
++	/* the same monitor with its link still up */
++	if (drm_dp_dpcd_read_link_status(&dp->aux, status) == 0 &&
++	    drm_dp_clock_recovery_ok(status, dp->mode.lane_cnt) &&
++	    drm_dp_channel_eq_ok(status, dp->mode.lane_cnt))
++		return;
++
++	if (zynqmp_dp_mode_configure(dp, dp->stream_mode.clock, 0) < 0)
++		return;
++
++	dev_info(dp->dev, "monitor plugged in, starting the link\n");
++	zynqmp_dp_write(dp, ZYNQMP_DP_MAIN_STREAM_ENABLE, 0);
++	zynqmp_dp_encoder_mode_set_transfer_unit(dp, &dp->stream_mode);
++	zynqmp_dp_encoder_mode_set_stream(dp, &dp->stream_mode);
++	zynqmp_dp_audio_write_n_m(dp);
++	zynqmp_dp_link_start(dp);
++}
++
+ static void zynqmp_dp_bridge_atomic_enable(struct drm_bridge *bridge,
+ 					   struct drm_atomic_state *state)
+ {
+@@ -1565,7 +1651,6 @@
+ 	const struct drm_display_mode *mode;
+ 	struct drm_connector *connector;
+ 	struct drm_crtc *crtc;
+-	unsigned int i;
+ 	int rate;
+ 	int ret;
+ 
+@@ -1609,28 +1694,11 @@
+ 	zynqmp_dp_encoder_mode_set_stream(dp, adjusted_mode);
+ 
+ 	/* Enable the encoder */
++	drm_mode_copy(&dp->stream_mode, adjusted_mode);
+ 	dp->enabled = true;
+ 	zynqmp_dp_update_misc(dp);
+ 
+-	zynqmp_dp_write(dp, ZYNQMP_DP_TX_PHY_POWER_DOWN, 0);
+-	if (dp->status == connector_status_connected) {
+-		for (i = 0; i < 3; i++) {
+-			ret = drm_dp_dpcd_writeb(&dp->aux, DP_SET_POWER,
+-						 DP_SET_POWER_D0);
+-			if (ret == 1)
+-				break;
+-			usleep_range(300, 500);
+-		}
+-		/* Some monitors take time to wake up properly */
+-		msleep(zynqmp_dp_power_on_delay_ms);
+-	}
+-	if (ret != 1)
+-		dev_dbg(dp->dev, "DP aux failed\n");
+-	else
+-		zynqmp_dp_train_loop(dp);
+-	zynqmp_dp_write(dp, ZYNQMP_DP_SOFTWARE_RESET,
+-			ZYNQMP_DP_SOFTWARE_RESET_ALL);
+-	zynqmp_dp_write(dp, ZYNQMP_DP_MAIN_STREAM_ENABLE, 1);
++	zynqmp_dp_link_start(dp);
+ }
+ 
+ static void zynqmp_dp_bridge_atomic_disable(struct drm_bridge *bridge,
+@@ -1688,6 +1756,7 @@
+ static enum drm_connector_status __zynqmp_dp_bridge_detect(struct zynqmp_dp *dp)
+ {
+ 	struct zynqmp_dp_link_config *link_config = &dp->link_config;
++	bool forced = zynqmp_dp_forced_on(dp);
+ 	u32 state, i;
+ 	int ret;
+ 
+@@ -1698,11 +1767,13 @@
+ 
+ 	/*
+ 	 * This is from heuristic. It takes some delay (ex, 100 ~ 500 msec) to
+-	 * get the HPD signal with some monitors.
++	 * get the HPD signal with some monitors. Not with a forced
++	 * connector: there may be none, and a late one is picked up by the
++	 * hot plug work.
+ 	 */
+ 	for (i = 0; i < 10; i++) {
+ 		state = zynqmp_dp_read(dp, ZYNQMP_DP_INTERRUPT_SIGNAL_STATE);
+-		if (state & ZYNQMP_DP_INTERRUPT_SIGNAL_STATE_HPD)
++		if (forced || state & ZYNQMP_DP_INTERRUPT_SIGNAL_STATE_HPD)
+ 			break;
+ 		msleep(100);
+ 	}
+@@ -1727,6 +1798,12 @@
+ 	}
+ 
+ disconnected:
++	/* no monitor that limits the modes: what the PHY can do */
++	if (forced) {
++		link_config->max_rate = DP_HIGH_BIT_RATE2;
++		link_config->max_lanes = dp->num_lanes;
++	}
++
+ 	dp->status = connector_status_disconnected;
+ 	return connector_status_disconnected;
+ }
+@@ -1735,9 +1812,19 @@
+ zynqmp_dp_bridge_detect(struct drm_bridge *bridge, struct drm_connector *connector)
+ {
+ 	struct zynqmp_dp *dp = bridge_to_dp(bridge);
++	enum drm_connector_status old, status;
+ 
+ 	guard(mutex)(&dp->lock);
+-	return __zynqmp_dp_bridge_detect(dp);
++	old = dp->status;
++	status = __zynqmp_dp_bridge_detect(dp);
++
++	if (zynqmp_dp_forced_on(dp) && !dp->edid_replug) {
++		if (old == connector_status_disconnected)
++			zynqmp_dp_forced_plug(dp);
++		return connector_status_connected;
++	}
++
++	return status;
+ }
+ 
+ /*
+@@ -2474,6 +2561,13 @@
+ 			return;
+ 
+ 		status = __zynqmp_dp_bridge_detect(dp);
++
++		if (zynqmp_dp_forced_on(dp)) {
++			/* unplugged: the display goes on, nobody is told */
++			if (status != connector_status_connected)
++				return;
++			zynqmp_dp_forced_plug(dp);
++		}
+ 	}
+ 
+ 	drm_bridge_hpd_notify(&dp->bridge, status);

@@ -1,0 +1,37 @@
+Subject: arm64: dts: zcu104: CPU OPPs rounded up to whole kHz
+
+With opp-hz = 1333333333 the CPU ran at 667 MHz while cpufreq reported 1333 MHz (every step one divider too low:
+667 -> 444, 444 -> 333, 333 -> 267). cpufreq keeps kHz: it asks for 1333333 kHz = 1333333000 Hz, 320 Hz below the
+APLL (33333333 Hz x 80 / 2 = 1333333320 Hz), and the clock divider rounds up to 2 to stay below the request.
+Values a little above APLL/n in whole kHz select the right divider; the clock itself stays APLL/n.
+Check: scaling_cur_freq and cpuinfo_cur_freq agree, simpleperf stat -a -e cpu-cycles shows 1.333 GHz under load.
+
+diff --git a/arch/arm64/boot/dts/xilinx/zynqmp-zcu104-revC.dts b/arch/arm64/boot/dts/xilinx/zynqmp-zcu104-revC.dts
+--- a/arch/arm64/boot/dts/xilinx/zynqmp-zcu104-revC.dts
++++ b/arch/arm64/boot/dts/xilinx/zynqmp-zcu104-revC.dts
+@@ -561,17 +561,21 @@
+ };
+ 
+ /* APLL 1333 MHz from the FSBL psu_init (a17_5_bootfw_zcu104.sh, XCZU7EV -2 limit), OPPs as the K26 SOM */
++/*
++ * Whole kHz, rounded up: cpufreq drops the Hz, and a request below APLL/n (1333333320 Hz / n) gets the next
++ * divider (1333333333 ran at 667 MHz).
++ */
+ &cpu_opp_table {
+ 	opp00 {
+-		opp-hz = /bits/ 64 <1333333333>;
++		opp-hz = /bits/ 64 <1333334000>;
+ 	};
+ 	opp01 {
+-		opp-hz = /bits/ 64 <666666666>;
++		opp-hz = /bits/ 64 <666667000>;
+ 	};
+ 	opp02 {
+-		opp-hz = /bits/ 64 <444444444>;
++		opp-hz = /bits/ 64 <444445000>;
+ 	};
+ 	opp03 {
+-		opp-hz = /bits/ 64 <333333333>;
++		opp-hz = /bits/ 64 <333334000>;
+ 	};
+ };

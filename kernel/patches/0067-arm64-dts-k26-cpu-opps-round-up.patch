@@ -1,0 +1,35 @@
+Subject: arm64: dts: k26: CPU OPPs rounded up to whole kHz
+
+The same as patch 0066 for the K26 SOMs (zynqmp-sm-k26-revA.dts, also included by the smk one, so in every KV260
+tree): with opp-hz = 1333333333 cpufreq asks for 1333333000 Hz, 320 Hz below the APLL (33333333 Hz x 80 / 2), and the
+clock divider gives 667 MHz; every step was one divider too low.
+
+diff --git a/arch/arm64/boot/dts/xilinx/zynqmp-sm-k26-revA.dts b/arch/arm64/boot/dts/xilinx/zynqmp-sm-k26-revA.dts
+--- a/arch/arm64/boot/dts/xilinx/zynqmp-sm-k26-revA.dts
++++ b/arch/arm64/boot/dts/xilinx/zynqmp-sm-k26-revA.dts
+@@ -447,17 +447,21 @@
+ 	status = "okay";
+ };
+ 
++/*
++ * Whole kHz, rounded up: cpufreq drops the Hz, and a request below APLL/n (1333333320 Hz / n) gets the next
++ * divider (1333333333 ran at 667 MHz).
++ */
+ &cpu_opp_table {
+ 	opp00 {
+-		opp-hz = /bits/ 64 <1333333333>;
++		opp-hz = /bits/ 64 <1333334000>;
+ 	};
+ 	opp01 {
+-		opp-hz = /bits/ 64 <666666666>;
++		opp-hz = /bits/ 64 <666667000>;
+ 	};
+ 	opp02 {
+-		opp-hz = /bits/ 64 <444444444>;
++		opp-hz = /bits/ 64 <444445000>;
+ 	};
+ 	opp03 {
+-		opp-hz = /bits/ 64 <333333333>;
++		opp-hz = /bits/ 64 <333334000>;
+ 	};
+ };
