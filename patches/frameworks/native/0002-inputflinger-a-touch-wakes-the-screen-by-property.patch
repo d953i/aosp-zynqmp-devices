@@ -1,0 +1,43 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] inputflinger: a touch wakes the screen on every touch screen, by property
+
+Android wakes on a touch only with an idc file for exactly that device (touch.wake, and touch.enableForInactiveViewport:
+without the second one the touches are dropped while the display is off, also those of USB touch monitors, whose
+touch.wake is on by default). With ro.input.touch_wakes_screen=true both are the default of every touch screen; an idc
+file still decides for its device. Unset, nothing changes.
+
+---
+diff --git a/services/inputflinger/reader/mapper/TouchInputMapper.cpp b/services/inputflinger/reader/mapper/TouchInputMapper.cpp
+index cf116e6..04fb9ea 100644
+--- a/services/inputflinger/reader/mapper/TouchInputMapper.cpp
++++ b/services/inputflinger/reader/mapper/TouchInputMapper.cpp
+@@ -31,6 +31,7 @@
+ #include <math.h>
+ 
+ #include <android-base/logging.h>
++#include <android-base/properties.h>
+ #include <android-base/stringprintf.h>
+ #include <android/input.h>
+ #include <com_android_input_flags.h>
+@@ -380,7 +381,11 @@ TouchInputMapper::Parameters TouchInputMapper::computeParameters(
+     // Initial downs on external touch devices should wake the device.
+     // Normally we don't do this for internal touch screens to prevent them from waking
+     // up in your pocket but you can enable it using the input device configuration.
+-    parameters.wake = config.getBool("touch.wake").value_or(deviceContext.isExternal());
++    // ro.input.touch_wakes_screen: every touch screen wakes the device, also without an idc file.
++    const bool touchWakesScreen = parameters.deviceType == Parameters::DeviceType::TOUCH_SCREEN &&
++            base::GetBoolProperty("ro.input.touch_wakes_screen", false);
++    parameters.wake =
++            config.getBool("touch.wake").value_or(deviceContext.isExternal() || touchWakesScreen);
+ 
+     std::optional<int32_t> usiVersionMajor = config.getInt("touch.usiVersionMajor");
+     std::optional<int32_t> usiVersionMinor = config.getInt("touch.usiVersionMinor");
+@@ -392,7 +397,7 @@ TouchInputMapper::Parameters TouchInputMapper::computeParameters(
+     }
+ 
+     parameters.enableForInactiveViewport =
+-            config.getBool("touch.enableForInactiveViewport").value_or(false);
++            config.getBool("touch.enableForInactiveViewport").value_or(touchWakesScreen);
+ 
+     return parameters;
+ }

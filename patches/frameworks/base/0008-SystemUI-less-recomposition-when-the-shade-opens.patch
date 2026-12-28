@@ -1,0 +1,884 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] SystemUI: less recomposition when the shade opens and closes
+
+Each start and end of a scene transition recomposed the scene container, all composed scenes and most of the shade, about
+27 ms in the first two frames on a Cortex-A53 with the profiler on. Causes and changes:
+- SceneContainer: the content lambdas of the scenes were new on each composition, so no scene could be skipped; remember them.
+  What depends on the transition state is in its own composable.
+- isAlwaysComposedContentVisible() was read in the scope of the whole notification panel and of the tile pager; read it in
+  small composables, and for the pager only while a scroll is in progress.
+- Edit button, tile labels, brightness slider: recomposed for a visibility that only matters for the tooltip, for text that
+  does not fit, and for a drag in progress; read it only then.
+- Tile: the state aware expandable was new on each composition.
+- Status bar: the clock, hidden while the shade is open, recomposed the whole start side; own composable.
+
+ZCU104, UI thread, swipe: longest frame of an opening 42 -> 31-37 ms, frames over 16.7 ms per opening 2.1-2.5 -> 1.2-1.6; by
+command: longest frame 34 -> 30-32 ms. Not changed: the first placing and drawing of the shade in the second frame.
+
+---
+diff --git a/packages/SystemUI/compose/features/src/com/android/systemui/notifications/ui/composable/Notifications.kt b/packages/SystemUI/compose/features/src/com/android/systemui/notifications/ui/composable/Notifications.kt
+index affc6863a..ec28f32eb 100644
+--- a/packages/SystemUI/compose/features/src/com/android/systemui/notifications/ui/composable/Notifications.kt
++++ b/packages/SystemUI/compose/features/src/com/android/systemui/notifications/ui/composable/Notifications.kt
+@@ -41,6 +41,8 @@ import androidx.compose.foundation.withoutVisualEffect
+ import androidx.compose.material3.Text
+ import androidx.compose.runtime.Composable
+ import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.runtime.MutableFloatState
++import androidx.compose.runtime.State
+ import androidx.compose.runtime.derivedStateOf
+ import androidx.compose.runtime.getValue
+ import androidx.compose.runtime.mutableFloatStateOf
+@@ -234,17 +236,8 @@ fun ContentScope.ScrollingNotificationPanel(
+     val shortContentOverscrollEffect =
+         rememberOffsetOverscrollEffect(options = shortContentOverscrollEffectOptions)
+ 
+-    if (isActivated && isAlwaysComposedContentVisible()) {
+-        ObserveReads {
+-            val scrollState =
+-                ShadeScrollState(
+-                    // we are not scrolled to the top unless the scroll position is zero,
+-                    isScrolledToTop = contentScrollState.value == 0,
+-                    scrollPosition = contentScrollState.value,
+-                    maxScrollPosition = contentScrollState.maxValue,
+-                )
+-            viewModel.setScrollState(scrollState)
+-        }
++    if (isActivated) {
++        VisibleScrollStateEffect(viewModel, contentScrollState)
+     }
+     val composeViewRoot = LocalView.current
+     NestedScrollingNotificationPanel(
+@@ -330,81 +323,16 @@ fun ContentScope.NestedScrollingNotificationPanel(
+     // upstream to observers which are shared between callers of this composable, invisible
+     // components could pollute the shared state with incorrect values. The cleanest way to prevent
+     // this is to remove these side effects when the content is not visible.
+-    if (isActivated && isAlwaysComposedContentVisible()) {
+-        val coroutineScope = shadeSession.sessionCoroutineScope(key = "NotificationScrollingStack")
+-
+-        val isRemoteInputActive by viewModel.isRemoteInputActive.collectAsStateWithLifecycle(false)
+-
+-        // The bottom Y bound of the currently focused remote input notification.
+-        val remoteInputRowBottom by
+-            viewModel.remoteInputRowBottomBound.collectAsStateWithLifecycle(0f)
+-
+-        // if remote input state changes, compare the row and IME's overlap and offset the scrim and
+-        // placeholder accordingly.
+-        LaunchedEffect(isRemoteInputActive, remoteInputRowBottom, imeTop) {
+-            imeTop.floatValue = 0f
+-            snapshotFlow { imeTop.floatValue }
+-                .collect { imeTopValue ->
+-                    // Only scroll the stack if IME value has been populated (IME placeholder has
+-                    // been composed at least once), and our remote input row overlaps with the ime
+-                    // bounds.
+-                    if (
+-                        isRemoteInputActive &&
+-                            imeTopValue > 0f &&
+-                            remoteInputRowBottom > imeTopValue
+-                    ) {
+-                        scrollStackBy(
+-                            delta = Offset(x = 0f, y = remoteInputRowBottom - imeTopValue),
+-                            nestedScrollDispatcher = nestedScrollDispatcher,
+-                            scrollState = contentScrollState,
+-                        )
+-                    }
+-                }
+-        }
+-
+-        // TalkBack sends a scroll event, when it wants to navigate to an item that is not displayed
+-        // in the current viewport.
+-        LaunchedEffect(viewModel) {
+-            viewModel.setAccessibilityScrollEventConsumer { event ->
+-                // scroll up, or down by the height of the visible portion of the notification stack
+-                val direction =
+-                    when (event) {
+-                        AccessibilityScrollEvent.SCROLL_UP -> -1
+-                        AccessibilityScrollEvent.SCROLL_DOWN -> 1
+-                    }
+-                val viewPortHeight = stackBoundsOnScreen.value.height
+-                val scrollStep = max(0f, viewPortHeight - stackScrollView.stackBottomInset)
+-                val scrollPosition = contentScrollState.value.toFloat()
+-                val scrollRange = contentScrollState.maxValue.toFloat()
+-                val targetScroll =
+-                    (scrollPosition + direction * scrollStep).coerceIn(0f, scrollRange)
+-                coroutineScope.launch {
+-                    scrollStackBy(
+-                        delta = Offset(x = 0f, y = targetScroll - scrollPosition),
+-                        nestedScrollDispatcher = nestedScrollDispatcher,
+-                        scrollState = contentScrollState,
+-                    )
+-                }
+-            }
+-            try {
+-                awaitCancellation()
+-            } finally {
+-                viewModel.setAccessibilityScrollEventConsumer(null)
+-            }
+-        }
+-
+-        // When expanding the bottom-most notification row, NSSL emits the overflow scroll deltas
+-        // in syntheticScroll. We collect these events here to synchronously scroll the Compose
+-        // Column down during the drag gesture and spring animations.
+-        if (ScrollShadeOnBottomNotifExpand.isEnabled) {
+-            LaunchedEffect(viewModel) {
+-                viewModel.syntheticScroll.collect { delta ->
+-                    if (delta > 0f) {
+-                        contentScrollState.dispatchRawDelta(delta)
+-                    }
+-                }
+-            }
+-        }
++    if (isActivated) {
++        VisibleNotificationPanelEffects(
++            shadeSession = shadeSession,
++            stackScrollView = stackScrollView,
++            viewModel = viewModel,
++            contentScrollState = contentScrollState,
++            nestedScrollDispatcher = nestedScrollDispatcher,
++            stackBoundsOnScreen = stackBoundsOnScreen,
++            imeTop = imeTop,
++        )
+     }
+ 
+     val density = LocalDensity.current
+@@ -681,6 +609,118 @@ fun ContentScope.NestedScrollingNotificationPanel(
+     )
+ }
+ 
++/**
++ * The side effects of a visible [NestedScrollingNotificationPanel]. They have their own scope, so
++ * that the panel is not recomposed each time it becomes visible or invisible.
++ */
++@Composable
++private fun ContentScope.VisibleNotificationPanelEffects(
++    shadeSession: SaveableSession,
++    stackScrollView: NotificationScrollView,
++    viewModel: NotificationsPlaceholderViewModel,
++    contentScrollState: ScrollState,
++    nestedScrollDispatcher: NestedScrollDispatcher,
++    stackBoundsOnScreen: State<Rect>,
++    imeTop: MutableFloatState,
++) {
++    if (!isAlwaysComposedContentVisible()) return
++
++    val coroutineScope = shadeSession.sessionCoroutineScope(key = "NotificationScrollingStack")
++
++    val isRemoteInputActive by viewModel.isRemoteInputActive.collectAsStateWithLifecycle(false)
++
++    // The bottom Y bound of the currently focused remote input notification.
++    val remoteInputRowBottom by
++        viewModel.remoteInputRowBottomBound.collectAsStateWithLifecycle(0f)
++
++    // if remote input state changes, compare the row and IME's overlap and offset the scrim and
++    // placeholder accordingly.
++    LaunchedEffect(isRemoteInputActive, remoteInputRowBottom, imeTop) {
++        imeTop.floatValue = 0f
++        snapshotFlow { imeTop.floatValue }
++            .collect { imeTopValue ->
++                // Only scroll the stack if IME value has been populated (IME placeholder has
++                // been composed at least once), and our remote input row overlaps with the ime
++                // bounds.
++                if (
++                    isRemoteInputActive &&
++                        imeTopValue > 0f &&
++                        remoteInputRowBottom > imeTopValue
++                ) {
++                    scrollStackBy(
++                        delta = Offset(x = 0f, y = remoteInputRowBottom - imeTopValue),
++                        nestedScrollDispatcher = nestedScrollDispatcher,
++                        scrollState = contentScrollState,
++                    )
++                }
++            }
++    }
++
++    // TalkBack sends a scroll event, when it wants to navigate to an item that is not displayed
++    // in the current viewport.
++    LaunchedEffect(viewModel) {
++        viewModel.setAccessibilityScrollEventConsumer { event ->
++            // scroll up, or down by the height of the visible portion of the notification stack
++            val direction =
++                when (event) {
++                    AccessibilityScrollEvent.SCROLL_UP -> -1
++                    AccessibilityScrollEvent.SCROLL_DOWN -> 1
++                }
++            val viewPortHeight = stackBoundsOnScreen.value.height
++            val scrollStep = max(0f, viewPortHeight - stackScrollView.stackBottomInset)
++            val scrollPosition = contentScrollState.value.toFloat()
++            val scrollRange = contentScrollState.maxValue.toFloat()
++            val targetScroll =
++                (scrollPosition + direction * scrollStep).coerceIn(0f, scrollRange)
++            coroutineScope.launch {
++                scrollStackBy(
++                    delta = Offset(x = 0f, y = targetScroll - scrollPosition),
++                    nestedScrollDispatcher = nestedScrollDispatcher,
++                    scrollState = contentScrollState,
++                )
++            }
++        }
++        try {
++            awaitCancellation()
++        } finally {
++            viewModel.setAccessibilityScrollEventConsumer(null)
++        }
++    }
++
++    // When expanding the bottom-most notification row, NSSL emits the overflow scroll deltas
++    // in syntheticScroll. We collect these events here to synchronously scroll the Compose
++    // Column down during the drag gesture and spring animations.
++    if (ScrollShadeOnBottomNotifExpand.isEnabled) {
++        LaunchedEffect(viewModel) {
++            viewModel.syntheticScroll.collect { delta ->
++                if (delta > 0f) {
++                    contentScrollState.dispatchRawDelta(delta)
++                }
++            }
++        }
++    }
++}
++
++/** Publishes the scroll state while the content is visible, in its own recomposition scope. */
++@Composable
++private fun ContentScope.VisibleScrollStateEffect(
++    viewModel: NotificationsPlaceholderViewModel,
++    contentScrollState: ScrollState,
++) {
++    if (!isAlwaysComposedContentVisible()) return
++
++    ObserveReads {
++        val scrollState =
++            ShadeScrollState(
++                // we are not scrolled to the top unless the scroll position is zero,
++                isScrolledToTop = contentScrollState.value == 0,
++                scrollPosition = contentScrollState.value,
++                maxScrollPosition = contentScrollState.maxValue,
++            )
++        viewModel.setScrollState(scrollState)
++    }
++}
++
+ /**
+  * Scrolls the Stack by a given [delta] while properly dispatching nested scroll events.
+  *
+diff --git a/packages/SystemUI/compose/features/src/com/android/systemui/scene/ui/composable/SceneContainer.kt b/packages/SystemUI/compose/features/src/com/android/systemui/scene/ui/composable/SceneContainer.kt
+index f7ce6cf38..4c9127632 100644
+--- a/packages/SystemUI/compose/features/src/com/android/systemui/scene/ui/composable/SceneContainer.kt
++++ b/packages/SystemUI/compose/features/src/com/android/systemui/scene/ui/composable/SceneContainer.kt
+@@ -48,7 +48,9 @@ import androidx.compose.ui.util.fastAny
+ import androidx.core.content.res.ResourcesCompat
+ import com.android.compose.animation.scene.Back
+ import com.android.compose.animation.scene.ContentKey
++import com.android.compose.animation.scene.ContentScope
+ import com.android.compose.animation.scene.DynamicSizeEdgeDetector
++import com.android.compose.animation.scene.MutableSceneTransitionLayoutState
+ import com.android.compose.animation.scene.OverlayKey
+ import com.android.compose.animation.scene.PassthroughSwipeDetector
+ import com.android.compose.animation.scene.SceneKey
+@@ -251,8 +253,6 @@ private fun InternalSceneContainer(
+         onDispose { viewModel.setTransitionState(null) }
+     }
+ 
+-    val actionableContentKey =
+-        viewModel.getActionableContentKey(state.currentScene, state.currentOverlays, overlayByKey)
+     val userActionsByContentKey: MutableMap<ContentKey, Map<UserAction, UserActionResult>> =
+         remember {
+             mutableStateMapOf()
+@@ -262,24 +262,16 @@ private fun InternalSceneContainer(
+         mutableStateMapOf()
+     }
+ 
+-    if (
+-        blackScreenOnSceneContainerStartFix() &&
+-            state.transitionState.isIdle() &&
+-            userActionsInitializedByContentKey.getOrDefault(
+-                state.transitionState.currentScene,
+-                false,
+-            )
+-    ) {
+-        // No transition is ongoing (idle) and the [currentScene] has composed after its userActions
+-        // have been initialized.
+-        // The requirement for the scene to have initialized userActions is a workaround for
+-        // userActions not being available on the first frame(s).
+-        // TODO(b/505426111): Remove that condition when userActions are available on first frame.
+-        DisposableEffect(state.transitionState.currentScene) {
+-            viewModel.onIdleSceneEnteredComposition(state.transitionState.currentScene)
+-            onDispose { viewModel.onIdleSceneExitedComposition(state.transitionState.currentScene) }
+-        }
+-    }
++    // Reads the transition state, so it has its own scope: a transition starting or ending must not
++    // recompose the whole container.
++    SceneContainerStateEffects(
++        viewModel = viewModel,
++        state = state,
++        sceneByKey = sceneByKey,
++        overlayByKey = overlayByKey,
++        userActionsByContentKey = userActionsByContentKey,
++        userActionsInitializedByContentKey = userActionsInitializedByContentKey,
++    )
+ 
+     if (DepthControllerCleanupFlag.isEnabled) {
+         WindowBackgroundBlur(viewModel.blurViewModel, state)
+@@ -307,49 +299,12 @@ private fun InternalSceneContainer(
+         }
+     }
+ 
+-    val hasAnyEnabledBackHandler =
+-        LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher?.hasEnabledCallbacks() ==
+-            true
+-
+     val swipeSourceDetector =
+         rememberSwipeSourceDetector(
+             statusBarHeightPx = viewModel.statusBarHeightPx,
+             useSplitEdgeGesture = viewModel.useSplitEdgeGestureDetection,
+         )
+ 
+-    val aodOrDozing = viewModel.isAodOrDozing
+-    val isGestureNavigation = viewModel.isGestureNavigation
+-    LaunchedEffect(
+-        actionableContentKey,
+-        aodOrDozing,
+-        state.currentScene,
+-        hasAnyEnabledBackHandler,
+-        isGestureNavigation,
+-    ) {
+-        try {
+-            val actionableContent: ActionableContent =
+-                checkNotNull(
+-                    overlayByKey[actionableContentKey] ?: sceneByKey[actionableContentKey]
+-                ) {
+-                    "invalid ContentKey: $actionableContentKey"
+-                }
+-            viewModel.filteredUserActions(actionableContent.userActions).collect { userActions ->
+-                userActionsByContentKey[actionableContentKey] =
+-                    viewModel.resolveSceneFamilies(userActions)
+-                viewModel.updateNavigationBarVisibility(
+-                    windowInsetsController = view.windowInsetsController,
+-                    hasBackAction = userActions.containsKey(Back),
+-                    sceneKey = state.currentScene,
+-                    aodOrDozing = aodOrDozing,
+-                    hasAnyEnabledBackHandler = hasAnyEnabledBackHandler,
+-                    isGestureNavigation = isGestureNavigation,
+-                )
+-            }
+-        } finally {
+-            userActionsByContentKey[actionableContentKey] = emptyMap()
+-        }
+-    }
+-
+     // Overlays use the offset overscroll effect when shown on large screens, otherwise they
+     // stretch. All scenes use the OffsetOverscrollEffect.
+     val offsetOverscrollEffectFactory = rememberOffsetOverscrollEffectFactory()
+@@ -361,6 +316,19 @@ private fun InternalSceneContainer(
+             offsetOverscrollEffectFactory
+         }
+ 
++    // The content lambdas are remembered: new ones on each composition would recompose all the scenes
++    // that are composed, including the hidden ones.
++    val sceneContents =
++        remember(sceneByKey, userActionsInitializedByContentKey) {
++            sceneByKey.mapValues { (sceneKey, scene) ->
++                sceneContent(sceneKey, scene, userActionsInitializedByContentKey)
++            }
++        }
++    val overlayContents =
++        remember(overlayByKey) {
++            overlayByKey.mapValues { (overlayKey, overlay) -> overlayContent(overlayKey, overlay) }
++        }
++
+     SceneFrameworkTracing.Trace(state)
+ 
+     Box(
+@@ -416,25 +384,8 @@ private fun InternalSceneContainer(
+                     userActions = userActionsByContentKey.getOrDefault(sceneKey, emptyMap()),
+                     effectFactory = offsetOverscrollEffectFactory,
+                     alwaysCompose = scene.alwaysCompose,
+-                ) {
+-                    // Activate the scene.
+-                    LaunchedEffect(scene) { scene.activate() }
+-
+-                    if (blackScreenOnSceneContainerStartFix()) {
+-                        LaunchedEffect(scene) {
+-                            scene.userActionsInitialized.collect { value ->
+-                                userActionsInitializedByContentKey[sceneKey] = value
+-                            }
+-                        }
+-                    }
+-
+-                    // Render the scene.
+-                    with(scene) {
+-                        this@scene.Content(
+-                            modifier = Modifier.element(sceneKey.rootElementKey).fillMaxSize()
+-                        )
+-                    }
+-                }
++                    content = sceneContents.getValue(sceneKey),
++                )
+             }
+             overlayByKey.forEach { (overlayKey, overlay) ->
+                 overlay(
+@@ -446,26 +397,129 @@ private fun InternalSceneContainer(
+                     // the fullscreen clickable which modals typically introduce. This avoids
+                     // issues with accessibility touch exploration while on the bouncer.
+                     isModal = overlayKey != Overlays.Bouncer,
+-                ) {
+-                    // Activate the overlay.
+-                    LaunchedEffect(overlay) { overlay.activate() }
+-
+-                    if (overlayKey == Overlays.Bouncer) {
+-                        // The bouncer overlay is special because it needs to be rendered above the
+-                        // notifications which, themselves, are rendered above the scene container.
+-                        //
+-                        // There is a separate, external, bouncer scene container whose only job is
+-                        // to render the bouncer overlay. We still want to have the overlay here in
+-                        // this scene container because we still need it to manage transitions in
+-                        // and out of that overlay - but we delegate the actual showing and
+-                        // transition animations out to that dedicated bouncer scene container.
+-                        return@overlay
+-                    }
++                    content = overlayContents.getValue(overlayKey),
++                )
++            }
++        }
++    }
++}
++
++/** The content of a scene of the container. */
++private fun sceneContent(
++    sceneKey: SceneKey,
++    scene: Scene,
++    userActionsInitializedByContentKey: MutableMap<ContentKey, Boolean>,
++): @Composable ContentScope.() -> Unit = content@{
++    // Activate the scene.
++    LaunchedEffect(scene) { scene.activate() }
++
++    if (blackScreenOnSceneContainerStartFix()) {
++        LaunchedEffect(scene) {
++            scene.userActionsInitialized.collect { value ->
++                userActionsInitializedByContentKey[sceneKey] = value
++            }
++        }
++    }
++
++    // Render the scene.
++    with(scene) {
++        this@content.Content(
++            modifier = Modifier.element(sceneKey.rootElementKey).fillMaxSize()
++        )
++    }
++}
++
++/** The content of an overlay of the container. */
++private fun overlayContent(
++    overlayKey: OverlayKey,
++    overlay: Overlay,
++): @Composable ContentScope.() -> Unit = content@{
++    // Activate the overlay.
++    LaunchedEffect(overlay) { overlay.activate() }
++
++    if (overlayKey == Overlays.Bouncer) {
++        // The bouncer overlay is special because it needs to be rendered above the
++        // notifications which, themselves, are rendered above the scene container.
++        //
++        // There is a separate, external, bouncer scene container whose only job is
++        // to render the bouncer overlay. We still want to have the overlay here in
++        // this scene container because we still need it to manage transitions in
++        // and out of that overlay - but we delegate the actual showing and
++        // transition animations out to that dedicated bouncer scene container.
++        return@content
++    }
++
++    // Render the overlay.
++    with(overlay) { this@content.Content(Modifier) }
++}
++
++/** The parts of the container that depend on the current state of the transitions. */
++@Composable
++private fun SceneContainerStateEffects(
++    viewModel: SceneContainerViewModel,
++    state: MutableSceneTransitionLayoutState,
++    sceneByKey: Map<SceneKey, Scene>,
++    overlayByKey: Map<OverlayKey, Overlay>,
++    userActionsByContentKey: MutableMap<ContentKey, Map<UserAction, UserActionResult>>,
++    userActionsInitializedByContentKey: MutableMap<ContentKey, Boolean>,
++) {
++    val view = LocalView.current
++    val actionableContentKey =
++        viewModel.getActionableContentKey(state.currentScene, state.currentOverlays, overlayByKey)
++
++    if (
++        blackScreenOnSceneContainerStartFix() &&
++            state.transitionState.isIdle() &&
++            userActionsInitializedByContentKey.getOrDefault(
++                state.transitionState.currentScene,
++                false,
++            )
++    ) {
++        // No transition is ongoing (idle) and the [currentScene] has composed after its userActions
++        // have been initialized.
++        // The requirement for the scene to have initialized userActions is a workaround for
++        // userActions not being available on the first frame(s).
++        // TODO(b/505426111): Remove that condition when userActions are available on first frame.
++        DisposableEffect(state.transitionState.currentScene) {
++            viewModel.onIdleSceneEnteredComposition(state.transitionState.currentScene)
++            onDispose { viewModel.onIdleSceneExitedComposition(state.transitionState.currentScene) }
++        }
++    }
+ 
+-                    // Render the overlay.
+-                    with(overlay) { this@overlay.Content(Modifier) }
++    val hasAnyEnabledBackHandler =
++        LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher?.hasEnabledCallbacks() ==
++            true
++
++    val aodOrDozing = viewModel.isAodOrDozing
++    val isGestureNavigation = viewModel.isGestureNavigation
++    LaunchedEffect(
++        actionableContentKey,
++        aodOrDozing,
++        state.currentScene,
++        hasAnyEnabledBackHandler,
++        isGestureNavigation,
++    ) {
++        try {
++            val actionableContent: ActionableContent =
++                checkNotNull(
++                    overlayByKey[actionableContentKey] ?: sceneByKey[actionableContentKey]
++                ) {
++                    "invalid ContentKey: $actionableContentKey"
+                 }
++            viewModel.filteredUserActions(actionableContent.userActions).collect { userActions ->
++                userActionsByContentKey[actionableContentKey] =
++                    viewModel.resolveSceneFamilies(userActions)
++                viewModel.updateNavigationBarVisibility(
++                    windowInsetsController = view.windowInsetsController,
++                    hasBackAction = userActions.containsKey(Back),
++                    sceneKey = state.currentScene,
++                    aodOrDozing = aodOrDozing,
++                    hasAnyEnabledBackHandler = hasAnyEnabledBackHandler,
++                    isGestureNavigation = isGestureNavigation,
++                )
+             }
++        } finally {
++            userActionsByContentKey[actionableContentKey] = emptyMap()
+         }
+     }
+ }
+diff --git a/packages/SystemUI/src/com/android/systemui/brightness/ui/compose/BrightnessSlider.kt b/packages/SystemUI/src/com/android/systemui/brightness/ui/compose/BrightnessSlider.kt
+index 2ebfa9cd9..9492b463d 100644
+--- a/packages/SystemUI/src/com/android/systemui/brightness/ui/compose/BrightnessSlider.kt
++++ b/packages/SystemUI/src/com/android/systemui/brightness/ui/compose/BrightnessSlider.kt
+@@ -264,14 +264,16 @@ fun BrightnessSliderContainer(
+     val overriddenByAppState by viewModel.brightnessOverriddenByWindow.collectAsStateWithLifecycle()
+     val connectedDisplayUnsupported = viewModel.connectedDisplayUnsupported
+     var dragging by remember { mutableStateOf(false) }
+-    var enabled by remember { mutableStateOf(false) }
++    var enabled by remember { mutableStateOf(true) }
+ 
+     DisposableEffectWithLifecycle(Unit) {
+         enabled = true
+         onDispose {
++            // Disabling the slider stops a drag. Without one, leave it as it is: enabling it again
++            // recomposes the slider while the shade opens.
++            if (dragging) enabled = false
+             dragging = false
+             viewModel.setIsDragging(false)
+-            enabled = false
+         }
+     }
+ 
+diff --git a/packages/SystemUI/src/com/android/systemui/qs/panels/ui/compose/PaginatedGridLayout.kt b/packages/SystemUI/src/com/android/systemui/qs/panels/ui/compose/PaginatedGridLayout.kt
+index 660440af2..ee3eeb35c 100644
+--- a/packages/SystemUI/src/com/android/systemui/qs/panels/ui/compose/PaginatedGridLayout.kt
++++ b/packages/SystemUI/src/com/android/systemui/qs/panels/ui/compose/PaginatedGridLayout.kt
+@@ -30,6 +30,8 @@ import androidx.compose.foundation.pager.rememberPagerState
+ import androidx.compose.material3.MaterialTheme
+ import androidx.compose.runtime.Composable
+ import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.runtime.derivedStateOf
++import androidx.compose.runtime.getValue
+ import androidx.compose.runtime.remember
+ import androidx.compose.runtime.snapshotFlow
+ import androidx.compose.ui.Alignment
+@@ -119,6 +121,15 @@ constructor(
+             snapshotFlow { pagerState.currentPage == 0 }.collect { viewModel.inFirstPage = it }
+         }
+ 
++        // Only false while a scroll is still in progress in invisible content. Otherwise the pager and
++        // all its tiles would be recomposed each time the shade opens and closes.
++        val userScrollEnabled by
++            remember(this, pagerState) {
++                derivedStateOf {
++                    isAlwaysComposedContentVisible() || !pagerState.isScrollInProgress
++                }
++            }
++
+         Column(modifier.logNestedScroll(logBuffer)) {
+             val contentPaddingValue =
+                 if (pages.size > 1) {
+@@ -152,7 +163,7 @@ constructor(
+                 // Disable user scroll when the content is not visible to release any active
+                 // MutatorMutex locks (e.g. if a gesture is interrupted by lock/transition).
+                 // This prevents the pager from getting stuck in a scrolling state (b/506608442).
+-                userScrollEnabled = isAlwaysComposedContentVisible(),
++                userScrollEnabled = userScrollEnabled,
+                 pageSpacing = if (pages.size > 1) InterPageSpacing else 0.dp,
+                 beyondViewportPageCount = 1,
+                 verticalAlignment = Alignment.Top,
+@@ -229,7 +240,7 @@ private fun ContentScope.FooterBar(
+         )
+         Row(Modifier.weight(1f)) {
+             Spacer(modifier = Modifier.weight(1f))
+-            EditModeButton(viewModel = editButtonViewModel, isVisible = isVisible())
++            EditModeButton(viewModel = editButtonViewModel, isVisible = isVisible)
+         }
+     }
+ }
+diff --git a/packages/SystemUI/src/com/android/systemui/qs/panels/ui/compose/infinitegrid/CommonTile.kt b/packages/SystemUI/src/com/android/systemui/qs/panels/ui/compose/infinitegrid/CommonTile.kt
+index f94045b83..35666a02b 100644
+--- a/packages/SystemUI/src/com/android/systemui/qs/panels/ui/compose/infinitegrid/CommonTile.kt
++++ b/packages/SystemUI/src/com/android/systemui/qs/panels/ui/compose/infinitegrid/CommonTile.kt
+@@ -48,6 +48,7 @@ import androidx.compose.runtime.Composable
+ import androidx.compose.runtime.DisposableEffect
+ import androidx.compose.runtime.LaunchedEffect
+ import androidx.compose.runtime.ReadOnlyComposable
++import androidx.compose.runtime.derivedStateOf
+ import androidx.compose.runtime.getValue
+ import androidx.compose.runtime.key
+ import androidx.compose.runtime.mutableIntStateOf
+@@ -70,6 +71,7 @@ import androidx.compose.ui.graphics.painter.Painter
+ import androidx.compose.ui.input.pointer.pointerInput
+ import androidx.compose.ui.layout.ContentScale
+ import androidx.compose.ui.layout.Layout
++import androidx.compose.ui.layout.onSizeChanged
+ import androidx.compose.ui.platform.LocalContext
+ import androidx.compose.ui.platform.LocalResources
+ import androidx.compose.ui.res.dimensionResource
+@@ -329,7 +331,11 @@ private fun TileLabel(
+     isVisible: () -> Boolean = { true },
+ ) {
+     var textSize by remember { mutableIntStateOf(0) }
+-    val iterations = if (isVisible()) TILE_MARQUEE_ITERATIONS else 0
++    var availableWidth by remember { mutableIntStateOf(0) }
++    val overflows by remember { derivedStateOf { textSize > availableWidth } }
++    // The visibility is only read when there is something to scroll, to not recompose all the labels
++    // each time the shade opens and closes.
++    val iterations = if (overflows && isVisible()) TILE_MARQUEE_ITERATIONS else 0
+ 
+     BasicText(
+         text = text,
+@@ -340,6 +346,7 @@ private fun TileLabel(
+         modifier =
+             modifier
+                 .fillMaxWidth()
++                .onSizeChanged { availableWidth = it.width }
+                 .fadedEndEdge(
+                     edgeWidth = TileLabelBlurWidth,
+                     showFade = { width -> textSize > width },
+diff --git a/packages/SystemUI/src/com/android/systemui/qs/panels/ui/compose/infinitegrid/Tile.kt b/packages/SystemUI/src/com/android/systemui/qs/panels/ui/compose/infinitegrid/Tile.kt
+index 824617827..bff5de30b 100644
+--- a/packages/SystemUI/src/com/android/systemui/qs/panels/ui/compose/infinitegrid/Tile.kt
++++ b/packages/SystemUI/src/com/android/systemui/qs/panels/ui/compose/infinitegrid/Tile.kt
+@@ -384,7 +384,9 @@ private fun TileExpandable(
+                 .verticalSquish(squishiness),
+         useModifierBasedImplementation = true,
+     ) {
+-        content(hapticsViewModel?.createStateAwareExpandable(it) ?: it)
++        content(
++            remember(hapticsViewModel, it) { hapticsViewModel?.createStateAwareExpandable(it) ?: it }
++        )
+     }
+ }
+ 
+diff --git a/packages/SystemUI/src/com/android/systemui/qs/panels/ui/compose/toolbar/EditModeButton.kt b/packages/SystemUI/src/com/android/systemui/qs/panels/ui/compose/toolbar/EditModeButton.kt
+index dd568aaae..a17518f5c 100644
+--- a/packages/SystemUI/src/com/android/systemui/qs/panels/ui/compose/toolbar/EditModeButton.kt
++++ b/packages/SystemUI/src/com/android/systemui/qs/panels/ui/compose/toolbar/EditModeButton.kt
+@@ -35,10 +35,13 @@ import androidx.compose.runtime.Composable
+ import androidx.compose.runtime.CompositionLocalProvider
+ import androidx.compose.runtime.LaunchedEffect
+ import androidx.compose.runtime.MutableState
++import androidx.compose.runtime.derivedStateOf
+ import androidx.compose.runtime.getValue
+ import androidx.compose.runtime.mutableStateOf
+ import androidx.compose.runtime.remember
+ import androidx.compose.runtime.rememberCoroutineScope
++import androidx.compose.runtime.rememberUpdatedState
++import androidx.compose.runtime.snapshotFlow
+ import androidx.compose.runtime.withFrameNanos
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.draw.drawWithContent
+@@ -79,13 +82,27 @@ fun EditModeButton(
+     viewModel: EditModeButtonViewModel,
+     modifier: Modifier = Modifier,
+     isVisible: Boolean = true,
++) {
++    val currentIsVisible by rememberUpdatedState(isVisible)
++    EditModeButton(viewModel = viewModel, modifier = modifier, isVisible = { currentIsVisible })
++}
++
++/** @param isVisible only read for the tooltip, does not recompose the button when it changes. */
++@OptIn(ExperimentalMaterial3Api::class)
++@Composable
++fun EditModeButton(
++    viewModel: EditModeButtonViewModel,
++    modifier: Modifier = Modifier,
++    isVisible: () -> Boolean,
+ ) {
+     if (!viewModel.isEditButtonVisible) {
+         return
+     }
+     CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
+         val tooltipState = rememberTooltipState(isPersistent = true)
+-        val showTooltip = isVisible && viewModel.showTooltip
++        val currentIsVisible by rememberUpdatedState(isVisible)
++        val showTooltip by
++            remember(viewModel) { derivedStateOf { viewModel.showTooltip && currentIsVisible() } }
+         val interactionSource = remember { MutableInteractionSource() }
+         val isHovered by interactionSource.collectIsHoveredAsState()
+ 
+@@ -116,8 +133,11 @@ fun EditModeButton(
+ 
+         // Make sure to dismiss the tooltip if it's still visible when it shouldn't be due to always
+         // composing QS.
+-        LaunchedEffect(isVisible) {
+-            if (!isVisible && tooltipState.isVisible) tooltipState.dismiss()
++        LaunchedEffect(tooltipState) {
++            snapshotFlow { currentIsVisible() }
++                .collect { visible ->
++                    if (!visible && tooltipState.isVisible) tooltipState.dismiss()
++                }
+         }
+ 
+         val density = LocalDensity.current
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/pipeline/shared/ui/composable/StatusBarRoot.kt b/packages/SystemUI/src/com/android/systemui/statusbar/pipeline/shared/ui/composable/StatusBarRoot.kt
+index 73919f656..3cbe8f948 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/pipeline/shared/ui/composable/StatusBarRoot.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/pipeline/shared/ui/composable/StatusBarRoot.kt
+@@ -128,6 +128,7 @@ import com.android.systemui.statusbar.core.StatusBarEventForwardingModernization
+ import com.android.systemui.statusbar.core.StatusBarForDesktop
+ import com.android.systemui.statusbar.events.domain.interactor.SystemStatusEventAnimationInteractor
+ import com.android.systemui.statusbar.layout.ui.viewmodel.AppHandlesViewModel
++import com.android.systemui.statusbar.layout.ui.viewmodel.StatusBarBoundsViewModel
+ import com.android.systemui.statusbar.layout.ui.viewmodel.StatusBarContentInsetsViewModel
+ import com.android.systemui.statusbar.notification.icon.NotificationIconsInCompose
+ import com.android.systemui.statusbar.notification.icon.ui.compose.NotificationIconContainer
+@@ -566,6 +567,61 @@ fun StatusBarRoot(
+     }
+ }
+ 
++/** The clock on the start side, with its own scope as its visibility changes with the shade. */
++@Composable
++private fun StartSideClock(
++    clockView: Clock,
++    clockViewModelFactory: ClockViewModel.Factory,
++    statusBarViewModel: HomeStatusBarViewModel,
++    statusBarBoundsViewModel: StatusBarBoundsViewModel,
++) {
++    val clockViewModel =
++        rememberViewModel("HomeStatusBar.Clock") {
++            clockViewModelFactory.create(AmPmStyle.Gone)
++        }
++
++    // TODO: b/509988259 - Investigate functional desktop mode test failures
++    // when isClockVisible is a hydrated state instead of a Flow.
++    val isClockVisible by
++        statusBarViewModel.isClockVisible.collectAsStateWithLifecycle(
++            initialValue = VisibilityModel(View.VISIBLE, false)
++        )
++
++    clockView.visibility = View.GONE
++
++    ModelDrivenVisibility(isClockVisible) {
++        WithAdaptiveTint(
++            isDarkProvider = { bounds ->
++                statusBarViewModel.areaDark.isDarkTheme(bounds)
++            }
++        ) { tint ->
++            Clock(
++                clockViewModel = checkNotNull(clockViewModel),
++                textColor = tint,
++                modifier =
++                    Modifier.padding(
++                            start = statusBarViewModel.clockPaddingStart,
++                            end = 2.dp,
++                        )
++                        .wrapContentSize()
++                        .onPlaced { coordinates ->
++                            val boundsInWindow =
++                                coordinates.boundsInWindow()
++                            val bounds =
++                                Rect(
++                                    boundsInWindow.left.toInt(),
++                                    boundsInWindow.top.toInt(),
++                                    boundsInWindow.right.toInt(),
++                                    boundsInWindow.bottom.toInt(),
++                                )
++                            statusBarBoundsViewModel
++                                .updateComposeClockBounds(bounds)
++                        },
++            )
++        }
++    }
++}
++
+ /** Adds the composable chips shown on the start side of the status bar. */
+ private fun addStartSideComposable(
+     phoneStatusBarView: PhoneStatusBarView,
+@@ -672,51 +728,12 @@ private fun addStartSideComposable(
+                         verticalAlignment = Alignment.CenterVertically,
+                     ) {
+                         if (showClock) {
+-                            val clockViewModel =
+-                                rememberViewModel("HomeStatusBar.Clock") {
+-                                    clockViewModelFactory.create(AmPmStyle.Gone)
+-                                }
+-
+-                            // TODO: b/509988259 - Investigate functional desktop mode test failures
+-                            // when isClockVisible is a hydrated state instead of a Flow.
+-                            val isClockVisible by
+-                                statusBarViewModel.isClockVisible.collectAsStateWithLifecycle(
+-                                    initialValue = VisibilityModel(View.VISIBLE, false)
+-                                )
+-
+-                            clockView.visibility = View.GONE
+-
+-                            ModelDrivenVisibility(isClockVisible) {
+-                                WithAdaptiveTint(
+-                                    isDarkProvider = { bounds ->
+-                                        statusBarViewModel.areaDark.isDarkTheme(bounds)
+-                                    }
+-                                ) { tint ->
+-                                    Clock(
+-                                        clockViewModel = checkNotNull(clockViewModel),
+-                                        textColor = tint,
+-                                        modifier =
+-                                            Modifier.padding(
+-                                                    start = statusBarViewModel.clockPaddingStart,
+-                                                    end = 2.dp,
+-                                                )
+-                                                .wrapContentSize()
+-                                                .onPlaced { coordinates ->
+-                                                    val boundsInWindow =
+-                                                        coordinates.boundsInWindow()
+-                                                    val bounds =
+-                                                        Rect(
+-                                                            boundsInWindow.left.toInt(),
+-                                                            boundsInWindow.top.toInt(),
+-                                                            boundsInWindow.right.toInt(),
+-                                                            boundsInWindow.bottom.toInt(),
+-                                                        )
+-                                                    statusBarBoundsViewModel
+-                                                        .updateComposeClockBounds(bounds)
+-                                                },
+-                                    )
+-                                }
+-                            }
++                            StartSideClock(
++                                clockView = clockView,
++                                clockViewModelFactory = clockViewModelFactory,
++                                statusBarViewModel = statusBarViewModel,
++                                statusBarBoundsViewModel = statusBarBoundsViewModel,
++                            )
+                         }
+                         chips()
+ 

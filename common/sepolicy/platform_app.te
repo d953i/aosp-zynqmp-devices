@@ -1,1 +1,5 @@
 gpu_access(platform_app)
+# Updater (shared/apps/updater): the A/B update service and its status callbacks
+allow platform_app update_engine_service:service_manager find;
+binder_call(platform_app, update_engine)
+binder_call(update_engine, platform_app)

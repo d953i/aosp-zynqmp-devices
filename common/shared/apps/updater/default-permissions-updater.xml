@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright (C) 2026 Dmitriy Ivashin
+     SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
+     Updater may reach an OTA server on the local network without asking. -->
+<exceptions>
+    <exception package="com.amd.updater">
+        <permission name="android.permission.ACCESS_LOCAL_NETWORK" fixed="false" />
+    </exception>
+</exceptions>

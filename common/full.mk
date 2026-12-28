@@ -31,6 +31,9 @@ PRODUCT_PACKAGES += \
 # Launcher
 PRODUCT_PACKAGES += Launcher3QuickStep
 
+# OTA client (a17_8_ota.sh, ota/ota_server.py)
+$(call inherit-product, device/amd/common/shared/apps/updater/device.mk)
+
 # Audio: AIDL default HAL (stub primary, USB, remote submix, Bluetooth module), as dragonboard. The Bluetooth module
 # stays in audio_policy_configuration.xml even without BT hardware: the HAL's VINTF always declares IModule/bluetooth
 # and audioserver blocks boot waiting for it

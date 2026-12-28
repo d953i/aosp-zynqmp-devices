@@ -48,6 +48,22 @@ keyboard/mouse, power on. There is no boot mode switch. Console: the carrier's m
 
 ADB over Ethernet: `adb connect <board IP>:5555` (IP from the console: `ip addr show eth0`, or from your router).
 
+**KV260: Android on the eMMC** (production SOM SM-K26 only, the starter-kit SOM has no eMMC). `a17_emmc_write.sh` runs on
+the board and writes the same `.zip` to the eMMC; everything on the eMMC is erased. Start Android from the SD card, then
+on the PC:
+
+```
+adb connect <board IP>:5555
+adb root
+adb connect <board IP>:5555
+adb push <image>_a17_sd.img.zip <image>_a17_sd.img.sha256 a17_emmc_write.sh /data/local/tmp/
+adb shell -t sh /data/local/tmp/a17_emmc_write.sh /data/local/tmp/<image>_a17_sd.img.zip
+```
+
+It also runs in Linux on the board: `sudo sh a17_emmc_write.sh <image>_a17_sd.img.zip`.
+Afterwards power off and take the SD card out. At power-on the board starts an Android SD card if there is one, else any
+other SD card (Linux), and without a card Android from the eMMC. This needs QSPI boot firmware from 2026-12-24 or later.
+
 ## What is on the card
 
 | # | Partition | Size | Contents |
@@ -60,4 +76,4 @@ ADB over Ethernet: `adb connect <board IP>:5555` (IP from the console: `ip addr 
 | 8 | super | 8 GiB | system, vendor, system_ext, product (slots a and b; downloaded release images: slot a only, an update fills b) |
 | 9 | userdata | @@USERDATA@@ | /data (formatted on first boot) |
 
-Built with `_build_scripts/_configs_zynqmp_aosp17` (`a17_6_build.sh`, `a17_7_sd_images.sh`).
+Built with github.com/d953i/aosp-zynqmp-devices (`scripts/a17_6_build.sh`, `scripts/a17_7_sd_images.sh`).

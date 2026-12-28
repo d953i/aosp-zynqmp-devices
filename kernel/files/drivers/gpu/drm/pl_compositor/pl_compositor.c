@@ -15,8 +15,7 @@
  * line buffer width (4096 in zcu104_vcu) and a 300 MHz pixel clock (every mode the DPSUB drives: 3840x2160@30,
  * 2560x1440@60, 1920x1200, ...), commits within the line fetch budget (fetch_mbps). Modes need 3 or more
  * blanking lines (2026-12-21: cores from that date copy a commit layer by layer and close the commit window a
- * line earlier; older cores needed 2). No scaling, no
- * rotation; framebuffer pitches must be multiples of 16 bytes. Buffers must be physically contiguous (GEM DMA):
+ * line earlier; older cores needed 2). No rotation; framebuffer pitches must be multiples of 16 bytes. Buffers must be physically contiguous (GEM DMA):
  * a dma-buf that is not fails to import, and Android's drm_hwcomposer composes that layer on the GPU instead.
  *
  * YUV planes (2026-12-19, cores whose CONFIG reports NYUV > 0: layers 0 .. NYUV-1): NV12, NV21, NV16, NV61 (two
@@ -25,9 +24,30 @@
  * and plane 1 with the same offset within 16 bytes. The VCU decoder's NV12 output can then go on a plane instead
  * of through the GPU.
  *
+ * Scaling (2026-12-25, cores whose CONFIG reports a scaler; others refuse scaled planes): one bilinear scaler that all
+ * planes share, up any factor, down to 1/15.99. A scaled plane costs two source rows and its width in clocks per line
+ * of the fetch budget. Such a core's planes have the SCALING_FILTER property (Default only): Android's drm_hwcomposer
+ * then gives them the layers that need scaling, which go to the GPU otherwise.
+ *
  * DT: compatible "aosp,pl-compositor", reg, interrupts, clocks = pixel clock ("pclk", DP_VIDEO_REF), one port
  * whose endpoint is the DPSUB live video input (port@0). Optional "aosp,lane-order" (0..5, see the RTL OUTPUT
- * register) and "aosp,lsb-align".
+ * register) and "aosp,lsb-align". Optional "aosp,sync-active-high" (2026-12-24): HSYNC and VSYNC to the DPSUB always
+ * active high, whatever the mode says. For PL logic that takes its timing from the DPSUB's dp_video_out signals: they
+ * repeat the live input's sync levels, while with the DPSUB's own planes they are always active high.
+ * Optional "aosp,start-frames" (2026-12-24): empty frames between a mode set and the first picture, for a display that needs
+ * some frames to find the first line; it would show a picture sent at once too low for a frame. Default 0.
+ * Optional "aosp,sync-frames" (2026-12-25): frames with syncs but without data enable after a mode set, before the start frames.
+ * An LVDS panel whose clock was off needs some time with the clock before the first line: else it shows the first
+ * frame at a random height, with a bright half line on top (4 frames: 3 of 11 times, 10 frames: never). Default 0.
+ *
+ * Buffer pool (2026-12-25, pool_mb): finding 3 MB of contiguous memory takes the kernel 2-18 ms, because it has to move
+ * other pages out of the CMA area, and Android allocates three buffers each time a window is shown. The memory of freed
+ * dumb buffers is therefore kept, cleared in the background and given to the next buffer of the same size.
+ *
+ * Boot picture (2026-12-26): when the boot loader left the compositor running with a picture (logo) in memory that the kernel does
+ * not use (reserved, no-map), it is not stopped. If the first mode set asks for the timing that runs already, the core goes on and
+ * the first commit replaces the picture at a vertical blanking: a display that takes its signal from the compositor and not from the
+ * DPSUB shows no gap, whatever the DPSUB does in between. With another timing the core is stopped and started as always.
  *
  * Claude 2026-12-13
  */
@@ -37,13 +57,19 @@
 #include <linux/dma-mapping.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
+#include <linux/ioport.h>
+#include <linux/ktime.h>
+#include <linux/math64.h>
 #include <linux/media-bus-format.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/pm.h>
 #include <linux/seq_file.h>
+#include <linux/shrinker.h>
+#include <linux/sizes.h>
 #include <linux/slab.h>
+#include <linux/workqueue.h>
 
 #include <drm/clients/drm_client_setup.h>
 #include <drm/drm_atomic.h>
@@ -82,6 +108,7 @@
 #define PLC_FRAMES		0x00c
 #define PLC_UNDERRUNS		0x010
 #define PLC_CONFIG		0x014
+#define PLC_CONFIG_SCALER	BIT(8)
 #define PLC_H_TIMING		0x020
 #define PLC_H_SYNC		0x024
 #define PLC_V_TIMING		0x028
@@ -104,6 +131,15 @@
 #define PLC_L_CTRL_709		BIT(6)	/* CSC: BT.709 (else BT.601) */
 #define PLC_L_CTRL_FULL		BIT(7)	/* CSC: full range (else limited) */
 #define PLC_L_CTRL_FMT_HI	BIT(16)	/* FORMAT bit 3 */
+#define PLC_L_CTRL_SCALE	BIT(17)	/* scaled, PLC_SCALE() registers (2026-12-25) */
+#define PLC_SCALE(n)		(0x200 + (n) * 0x20)
+#define PLC_S_SRC		0x00	/* source width, height << 16 */
+#define PLC_S_HSTEP		0x04	/* source pixels per output pixel, Q16, 20 bits */
+#define PLC_S_VSTEP		0x08
+#define PLC_S_HPHASE		0x0c	/* source position of output pixel 0, signed Q16, 21 bits */
+#define PLC_S_VPHASE		0x10
+#define PLC_MAX_STEP		0xfffff
+#define PLC_PHASE_MASK		0x1fffff
 
 #define PLC_MAX_LAYERS		8
 #define PLC_MAX_TOTAL		8191	/* 13-bit timing counters */
@@ -119,6 +155,18 @@
 static unsigned int fetch_mbps = 2400;
 module_param(fetch_mbps, uint, 0644);
 MODULE_PARM_DESC(fetch_mbps, "Line fetch budget in MB/s for the atomic check (default 2400)");
+
+static int start_frames = -1;
+module_param(start_frames, int, 0644);
+MODULE_PARM_DESC(start_frames, "Empty frames between a mode set and the first picture (default -1: from the device tree)");
+static int sync_frames = -1;
+module_param(sync_frames, int, 0644);
+MODULE_PARM_DESC(sync_frames, "Frames without data enable after a mode set (default -1: from the device tree)");
+
+static unsigned int pool_mb = 32;
+module_param(pool_mb, uint, 0644);
+MODULE_PARM_DESC(pool_mb, "Memory of freed buffers kept for new ones, in MB (default 32, 0: none)");
+#define PLC_POOL_MIN		SZ_256K	/* smaller buffers are found quickly */
 
 struct plc_format {
 	u32 fourcc;
@@ -162,6 +210,24 @@ struct plc_bridge {
 	struct plc_device *plc;
 };
 
+/* memory of a freed buffer */
+struct plc_pool_mem {
+	struct list_head node;
+	void *vaddr;
+	dma_addr_t dma_addr;
+	size_t size;
+};
+
+struct plc_pool {
+	spinlock_t lock;			/* the lists, bytes and the counters */
+	struct list_head clean;			/* zeroed, oldest first */
+	struct list_head dirty;			/* to be zeroed by the work */
+	size_t bytes;				/* in both lists and in the work */
+	unsigned int hits, misses;
+	struct work_struct work;
+	struct shrinker *shrinker;
+};
+
 struct plc_device {
 	struct drm_device drm;
 	struct device *dev;
@@ -171,12 +237,22 @@ struct plc_device {
 	unsigned int num_layers;
 	unsigned int num_yuv;			/* layers 0 .. num_yuv-1 take YUV formats (CONFIG.NYUV) */
 	unsigned int max_width;			/* line buffer pixels at 32 bpp */
+	bool scaler;				/* CONFIG: planes can be scaled */
+	bool sync_active_high;			/* DT: never invert the syncs */
+	u32 start_frames;			/* DT: empty frames before the first picture */
+	u32 sync_frames;			/* DT: frames without data enable before them */
 	u32 output;				/* OUTPUT lane order / alignment from the DT */
+	bool boot_picture;			/* the boot loader's picture is still on */
+	u32 boot_frames;			/* FRAMES at boot_time, to measure its pixel clock */
+	ktime_t boot_time;
+	bool no_restart;			/* this mode set took over the running core */
 
 	spinlock_t ctrl_lock;			/* ctrl */
 	u32 ctrl;				/* CTRL without COMMIT */
 	struct drm_pending_vblank_event *event;	/* under drm.event_lock */
 	atomic_t axi_errors;			/* interrupts with STATUS.AXI_ERROR */
+
+	struct plc_pool pool;
 
 	struct drm_plane planes[PLC_MAX_LAYERS];
 	struct drm_crtc crtc;
@@ -229,28 +305,63 @@ static int plc_format_code(u32 fourcc)
 	return -EINVAL;
 }
 
+/* the part of the framebuffer a plane reads, and how it is scaled to ps->dst */
+struct plc_src {
+	u32 x, y, w, h;
+	bool scaled;
+	u32 hstep, vstep;		/* Q16 */
+	s32 hphase, vphase;
+};
+
+static void plc_get_src(const struct drm_plane_state *ps, struct plc_src *s)
+{
+	const struct drm_format_info *f = ps->fb->format;
+	u32 dw = drm_rect_width(&ps->dst), dh = drm_rect_height(&ps->dst);
+	u32 sw = drm_rect_width(&ps->src), sh = drm_rect_height(&ps->src);
+
+	memset(s, 0, sizeof(*s));
+	s->x = ps->src.x1 >> 16;
+	s->y = ps->src.y1 >> 16;
+	s->w = dw;
+	s->h = dh;
+	if (!to_plc(ps->plane->dev)->scaler ||
+	    (sw == dw << 16 && sh == dh << 16 && !((ps->src.x1 | ps->src.y1) & 0xffff)))
+		return;
+
+	/* whole pixels around the rectangle, from the start of a chroma pair (4:2:0: of a line pair) */
+	s->scaled = true;
+	s->x = rounddown(s->x, f->hsub);
+	s->y = rounddown(s->y, f->vsub);
+	s->w = DIV_ROUND_UP(ps->src.x2, 1 << 16) - s->x;
+	s->h = DIV_ROUND_UP(ps->src.y2, 1 << 16) - s->y;
+	/* centre of output pixel 0 in source pixels, whose centres are the integers */
+	s->hstep = sw / dw;
+	s->vstep = sh / dh;
+	s->hphase = (s32)(s->hstep / 2) - 0x8000 + (ps->src.x1 - (s32)(s->x << 16));
+	s->vphase = (s32)(s->vstep / 2) - 0x8000 + (ps->src.y1 - (s32)(s->y << 16));
+}
+
 /*
  * Address of the first visible pixel: from the clipped source rectangle (ps->src, which goes with ps->dst), not
  * drm_fb_dma_get_gem_addr(): that one takes the unclipped src_x/src_y, so a plane partly off the left or top edge
  * (negative crtc_x/crtc_y) showed its buffer shifted instead of cropped.
  */
-static dma_addr_t plc_fb_addr(const struct drm_plane_state *ps)
+static dma_addr_t plc_fb_addr(const struct drm_plane_state *ps, const struct plc_src *s)
 {
 	const struct drm_framebuffer *fb = ps->fb;
 
 	return drm_fb_dma_get_gem_obj(ps->fb, 0)->dma_addr + fb->offsets[0] +
-	       (dma_addr_t)(ps->src.y1 >> 16) * fb->pitches[0] + (ps->src.x1 >> 16) * fb->format->cpp[0];
+	       (dma_addr_t)s->y * fb->pitches[0] + s->x * fb->format->cpp[0];
 }
 
 /* NV plane 1 (chroma) at the first visible pixel: subsampled source position */
-static dma_addr_t plc_fb_addr1(const struct drm_plane_state *ps)
+static dma_addr_t plc_fb_addr1(const struct drm_plane_state *ps, const struct plc_src *s)
 {
 	const struct drm_framebuffer *fb = ps->fb;
 	const struct drm_format_info *f = fb->format;
 
 	return drm_fb_dma_get_gem_obj(ps->fb, 1)->dma_addr + fb->offsets[1] +
-	       (dma_addr_t)((ps->src.y1 >> 16) / f->vsub) * fb->pitches[1] +
-	       ((ps->src.x1 >> 16) / f->hsub) * f->cpp[1];
+	       (dma_addr_t)(s->y / f->vsub) * fb->pitches[1] + (s->x / f->hsub) * f->cpp[1];
 }
 
 /*
@@ -260,15 +371,25 @@ static dma_addr_t plc_fb_addr1(const struct drm_plane_state *ps)
  * 2026-12-21: the core unpacks every format before the line buffers (32 bits per pixel there), so RGB565 / BGR565
  * rows also hold R for 2 clocks per 8-pixel beat and count as 2x their bytes; their line buffer pixels were
  * already counted as 32-bit ones.
+ * 2026-12-25, a scaled plane: two source rows, and the scaler's clocks: one per output pixel and about 128 to start (the
+ * port is idle then, or reads other rows). A clock counts as 8 bytes, what the default budget moves in one at 300 MHz;
+ * so does the conversion of these rows (a clock per 4 pixels), not as the 16 bytes above.
  */
-static void plc_row_cost(const struct drm_plane_state *ps, u32 *pixels, u64 *bytes)
+static void plc_row_cost(const struct drm_plane_state *ps, const struct plc_src *s, u32 *pixels, u64 *bytes)
 {
 	const struct drm_format_info *f = ps->fb->format;
-	u32 start = plc_fb_addr(ps) & 15;
-	u32 w = drm_rect_width(&ps->dst);
+	u32 start = plc_fb_addr(ps, s) & 15;
+	u32 w = s->w;
 	int code = plc_format_code(f->format);
 
-	if (plc_format_nv(code)) {
+	if (s->scaled) {
+		u32 row = ALIGN(start + w * f->cpp[0], 16);
+
+		*pixels = start / f->cpp[0] + w;
+		if (plc_format_nv(code))		/* Y conversion 2 bytes per pixel, chroma row */
+			row *= 3;
+		*bytes = 2 * row + 8 * (drm_rect_width(&ps->dst) + 128);
+	} else if (plc_format_nv(code)) {
 		*pixels = start + w;
 		*bytes = 4 * ALIGN(start + w, 16) + ALIGN(start + w, 16);
 	} else if (code >= 10) {
@@ -291,6 +412,7 @@ static int plc_plane_atomic_check(struct drm_plane *plane, struct drm_atomic_sta
 	struct drm_framebuffer *fb = ps->fb;
 	//unsigned int cpp, w;		// Off 2026-12-19: w only in plc_row_cost
 	unsigned int cpp;
+	struct plc_src s;
 	dma_addr_t addr;
 	int ret, code;
 	u32 pixels;
@@ -300,12 +422,13 @@ static int plc_plane_atomic_check(struct drm_plane *plane, struct drm_atomic_sta
 		return 0;
 
 	cs = drm_atomic_get_new_crtc_state(state, ps->crtc);
-	ret = drm_atomic_helper_check_plane_state(ps, cs, DRM_PLANE_NO_SCALING, DRM_PLANE_NO_SCALING,
-						  true, true);
+	ret = drm_atomic_helper_check_plane_state(ps, cs, plc->scaler ? 1 : DRM_PLANE_NO_SCALING,
+						  plc->scaler ? PLC_MAX_STEP : DRM_PLANE_NO_SCALING, true, true);
 	if (ret)
 		return ret;
 	if (!ps->visible)
 		return 0;
+	plc_get_src(ps, &s);
 
 	// Off 2026-12-19 (YUV formats: own alignment rules, line buffer pixels from plc_row_cost):
 	//if (plc_format_code(fb->format->format) < 0)
@@ -328,24 +451,24 @@ static int plc_plane_atomic_check(struct drm_plane *plane, struct drm_atomic_sta
 	if (fb->pitches[0] % 16 || fb->pitches[0] >= PLC_MAX_STRIDE)
 		return -EINVAL;
 
-	addr = plc_fb_addr(ps);
+	addr = plc_fb_addr(ps, &s);
 	if (addr % cpp)
 		return -EINVAL;
 	if (code >= PLC_NUM_RGB_FORMATS) {
 		/* pixel pairs share chroma: even source x (4-byte aligned packed rows) */
-		if ((ps->src.x1 >> 16) & 1 || addr & 1 || (code >= 10 && addr & 3))
+		if (s.x & 1 || addr & 1 || (code >= 10 && addr & 3))
 			return -EINVAL;
 		if (plc_format_nv(code)) {
 			/* one pitch for both planes, the same offset in 16 bytes; 4:2:0 from an even line */
-			if (fb->pitches[1] != fb->pitches[0] || (plc_fb_addr1(ps) & 15) != (addr & 15))
+			if (fb->pitches[1] != fb->pitches[0] || (plc_fb_addr1(ps, &s) & 15) != (addr & 15))
 				return -EINVAL;
-			if (fb->format->vsub == 2 && (ps->src.y1 >> 16) & 1)
+			if (fb->format->vsub == 2 && s.y & 1)
 				return -EINVAL;
 		}
 	}
 
 	/* the row (from its first 16-byte word) must fit a line buffer bank */
-	plc_row_cost(ps, &pixels, &bytes);
+	plc_row_cost(ps, &s, &pixels, &bytes);
 	if (pixels > plc->max_width)
 		return -EINVAL;
 
@@ -359,6 +482,7 @@ static void plc_plane_atomic_update(struct drm_plane *plane, struct drm_atomic_s
 	u32 base = PLC_LAYER(plc_layer_index(plane));
 	struct drm_framebuffer *fb = ps->fb;
 	u32 blend, ctrl;
+	struct plc_src s;
 	dma_addr_t addr;
 	int code;
 
@@ -379,7 +503,8 @@ static void plc_plane_atomic_update(struct drm_plane *plane, struct drm_atomic_s
 		break;
 	}
 
-	addr = plc_fb_addr(ps);
+	plc_get_src(ps, &s);
+	addr = plc_fb_addr(ps, &s);
 	plc_write(plc, base + PLC_L_POS, ps->dst.x1 | (ps->dst.y1 << 16));
 	plc_write(plc, base + PLC_L_SIZE, drm_rect_width(&ps->dst) | (drm_rect_height(&ps->dst) << 16));
 	plc_write(plc, base + PLC_L_STRIDE, fb->pitches[0]);
@@ -399,10 +524,20 @@ static void plc_plane_atomic_update(struct drm_plane *plane, struct drm_atomic_s
 			ctrl |= PLC_L_CTRL_FULL;
 	}
 	if (plc_format_nv(code)) {
-		dma_addr_t addr1 = plc_fb_addr1(ps);
+		dma_addr_t addr1 = plc_fb_addr1(ps, &s);
 
 		plc_write(plc, base + PLC_L_ADDR1_LO, lower_32_bits(addr1));
 		plc_write(plc, base + PLC_L_ADDR1_HI, upper_32_bits(addr1));
+	}
+	if (s.scaled) {
+		u32 sc = PLC_SCALE(plc_layer_index(plane));
+
+		plc_write(plc, sc + PLC_S_SRC, s.w | (s.h << 16));
+		plc_write(plc, sc + PLC_S_HSTEP, s.hstep);
+		plc_write(plc, sc + PLC_S_VSTEP, s.vstep);
+		plc_write(plc, sc + PLC_S_HPHASE, s.hphase & PLC_PHASE_MASK);
+		plc_write(plc, sc + PLC_S_VPHASE, s.vphase & PLC_PHASE_MASK);
+		ctrl |= PLC_L_CTRL_SCALE;
 	}
 	plc_write(plc, base + PLC_L_CTRL, ctrl);
 }
@@ -459,6 +594,11 @@ static int plc_create_planes(struct plc_device *plc)
 								BIT(DRM_COLOR_YCBCR_FULL_RANGE),
 								DRM_COLOR_YCBCR_BT601,
 								DRM_COLOR_YCBCR_LIMITED_RANGE);
+			if (ret)
+				return ret;
+		}
+		if (plc->scaler) {
+			ret = drm_plane_create_scaling_filter_property(plane, BIT(DRM_SCALING_FILTER_DEFAULT));
 			if (ret)
 				return ret;
 		}
@@ -522,10 +662,12 @@ static int plc_crtc_atomic_check(struct drm_crtc *crtc, struct drm_atomic_state 
 		//u32 start = plc_fb_addr(ps) & 15;
 		//
 		//bytes += ALIGN(start + drm_rect_width(&ps->dst) * cpp, 16);
+		struct plc_src s;
 		u32 pixels;
 		u64 b;
 
-		plc_row_cost(ps, &pixels, &b);
+		plc_get_src(ps, &s);
+		plc_row_cost(ps, &s, &pixels, &b);
 		bytes += b;
 	}
 	budget = div_u64((u64)fetch_mbps * 1000 * m->htotal, m->clock);
@@ -550,6 +692,81 @@ static void plc_send_pending_event(struct plc_device *plc)
 	spin_unlock_irqrestore(&plc->drm.event_lock, flags);
 }
 
+static u32 plc_sync_frames(struct plc_device *plc)
+{
+	return sync_frames >= 0 ? min(sync_frames, 60) : min(plc->sync_frames, 60U);
+}
+
+/* The core runs with a picture from memory that the kernel does not use: left by the boot loader. */
+static bool plc_boot_picture_on(struct plc_device *plc)
+{
+	unsigned int i, layers = 0;
+
+	if (!(plc_read(plc, PLC_CTRL) & PLC_CTRL_ENABLE))
+		return false;
+	for (i = 0; i < plc->num_layers; i++) {
+		u32 ctrl = plc_read(plc, PLC_LAYER(i) + PLC_L_CTRL);
+		u64 addr = (u64)plc_read(plc, PLC_LAYER(i) + PLC_L_ADDR_HI) << 32 |
+			   plc_read(plc, PLC_LAYER(i) + PLC_L_ADDR_LO);
+
+		if (!(ctrl & PLC_L_CTRL_ENABLE))
+			continue;
+		/* RGB only: one address */
+		if (ctrl & PLC_L_CTRL_FMT_HI || ((ctrl >> 1) & 7) >= PLC_NUM_RGB_FORMATS || !addr ||
+		    region_intersects(addr, 1, IORESOURCE_SYSTEM_RAM, IORES_DESC_NONE) != REGION_DISJOINT)
+			return false;
+		layers++;
+	}
+	return layers;
+}
+
+/* The first mode set after the boot picture: true if the core can go on as it is, with the layers of the first commit. */
+static bool plc_take_over(struct plc_device *plc, const struct drm_display_mode *m, u32 out)
+{
+	const struct {
+		u32 reg, val;
+	} t[] = {
+		{ PLC_H_TIMING, m->hdisplay | (m->htotal << 16) },
+		{ PLC_H_SYNC, m->hsync_start | (m->hsync_end << 16) },
+		{ PLC_V_TIMING, m->vdisplay | (m->vtotal << 16) },
+		{ PLC_V_SYNC, m->vsync_start | ((m->vsync_end % m->vtotal) << 16) },
+		{ PLC_OUTPUT, out },
+	};
+	u32 frames, want;
+	unsigned int i;
+
+	if (!plc->boot_picture)
+		return false;
+	plc->boot_picture = false;
+	if (!plc->pclk_on)
+		return false;
+
+	for (i = 0; i < ARRAY_SIZE(t); i++) {
+		u32 v = plc_read(plc, t[i].reg);
+
+		if (v != t[i].val) {
+			drm_info(&plc->drm, "boot picture: register %03x is %08x, not %08x: restart\n", t[i].reg, v, t[i].val);
+			return false;
+		}
+	}
+	/*
+	 * The pixel clock from the frames since the probe, 1 % accuracy: the clock driver does not know the fractional part of a PLL
+	 * that the boot loader has set in the hardware, and clk_get_rate() is wrong then.
+	 */
+	frames = plc_read(plc, PLC_FRAMES) - plc->boot_frames;
+	want = div_u64(div_u64((u64)ktime_us_delta(ktime_get(), plc->boot_time) * m->clock, m->htotal * m->vtotal), 1000);
+	if (abs((int)(frames - want)) > want / 100 + 2) {
+		drm_info(&plc->drm, "boot picture: %u frames, %u expected: another pixel clock, restart\n", frames, want);
+		return false;
+	}
+	/* not committed here: they go off together with the first commit */
+	for (i = 0; i < plc->num_layers; i++)
+		plc_write(plc, PLC_LAYER(i) + PLC_L_CTRL, 0xff00);
+	drm_info(&plc->drm, "boot picture: taken over without a restart (%u frames, %u expected, clock driver says %lu Hz)\n",
+		 frames, want, clk_get_rate(plc->pclk));
+	return true;
+}
+
 static void plc_crtc_atomic_enable(struct drm_crtc *crtc, struct drm_atomic_state *state)
 {
 	struct plc_device *plc = to_plc(crtc->dev);
@@ -557,9 +774,27 @@ static void plc_crtc_atomic_enable(struct drm_crtc *crtc, struct drm_atomic_stat
 	u32 out = plc->output;
 	int ret;
 
+	if (m->flags & DRM_MODE_FLAG_NHSYNC && !plc->sync_active_high)
+		out |= PLC_OUTPUT_HNEG;
+	if (m->flags & DRM_MODE_FLAG_NVSYNC && !plc->sync_active_high)
+		out |= PLC_OUTPUT_VNEG;
+
+	plc->no_restart = plc_take_over(plc, m, out);
+	if (plc->no_restart) {
+		plc_write(plc, PLC_STATUS, PLC_STATUS_EVENTS);
+		plc_set_ctrl(plc, PLC_CTRL_ENABLE | PLC_CTRL_DONE_IRQ, 0, false);
+		drm_crtc_vblank_on(crtc);
+		return;
+	}
+
 	/* the pixel side takes the timing registers only while stopped */
 	plc_set_ctrl(plc, 0, PLC_CTRL_ENABLE | PLC_CTRL_DONE_IRQ, false);
 
+	/* still on from a boot picture: the rate can only be changed while it is off */
+	if (plc->pclk_on) {
+		clk_disable_unprepare(plc->pclk);
+		plc->pclk_on = false;
+	}
 	ret = clk_set_rate(plc->pclk, m->clock * 1000UL);
 	if (ret)
 		drm_warn(&plc->drm, "pixel clock %d kHz: %d\n", m->clock, ret);
@@ -571,20 +806,33 @@ static void plc_crtc_atomic_enable(struct drm_crtc *crtc, struct drm_atomic_stat
 
 	plc_write(plc, PLC_H_TIMING, m->hdisplay | (m->htotal << 16));
 	plc_write(plc, PLC_H_SYNC, m->hsync_start | (m->hsync_end << 16));
-	plc_write(plc, PLC_V_TIMING, m->vdisplay | (m->vtotal << 16));
+	/* sync frames: no active lines, so no data enable, until plc_end_sync_frames() */
+	plc_write(plc, PLC_V_TIMING, (plc_sync_frames(plc) ? 0 : m->vdisplay) | (m->vtotal << 16));
 	// Off 2026-12-21 (vsync_end == vtotal: the line counter never gets there, VSYNC stayed on for good):
 	//plc_write(plc, PLC_V_SYNC, m->vsync_start | (m->vsync_end << 16));
 	plc_write(plc, PLC_V_SYNC, m->vsync_start | ((m->vsync_end % m->vtotal) << 16));
-	if (m->flags & DRM_MODE_FLAG_NHSYNC)
-		out |= PLC_OUTPUT_HNEG;
-	if (m->flags & DRM_MODE_FLAG_NVSYNC)
-		out |= PLC_OUTPUT_VNEG;
 	plc_write(plc, PLC_OUTPUT, out);
 	plc_write(plc, PLC_BG_COLOR, 0);
 	plc_write(plc, PLC_STATUS, PLC_STATUS_EVENTS);
 
 	plc_set_ctrl(plc, PLC_CTRL_ENABLE | PLC_CTRL_DONE_IRQ, 0, false);
 	drm_crtc_vblank_on(crtc);
+}
+
+/*
+ * "aosp,sync-frames" are over. The core takes the timing registers only while stopped, and starts in the last line of a
+ * frame: restarted in line 0 (the vertical blanking interrupt of a frame without active lines) the syncs go on without
+ * a gap.
+ */
+static void plc_end_sync_frames(struct plc_device *plc, struct drm_crtc *crtc)
+{
+	struct drm_display_mode *m = &crtc->state->adjusted_mode;
+
+	plc_set_ctrl(plc, 0, PLC_CTRL_ENABLE, false);
+	plc_write(plc, PLC_V_TIMING, m->vdisplay | (m->vtotal << 16));
+	plc_read(plc, PLC_CTRL);
+	udelay(1);
+	plc_set_ctrl(plc, PLC_CTRL_ENABLE, 0, false);
 }
 
 static void plc_crtc_atomic_disable(struct drm_crtc *crtc, struct drm_atomic_state *state)
@@ -709,6 +957,8 @@ static int plc_status_show(struct seq_file *m, void *data)
 		   st, st & PLC_STATUS_UNDERRUN ? " underrun" : "", st & PLC_STATUS_AXI_ERR ? " axi-error" : "");
 	seq_printf(m, "frames %u\nunderruns %u\naxi_error_interrupts %d\n", plc_read(plc, PLC_FRAMES),
 		   plc_read(plc, PLC_UNDERRUNS), atomic_read(&plc->axi_errors));
+	seq_printf(m, "pool_kb %zu\npool_hits %u\npool_misses %u\n", READ_ONCE(plc->pool.bytes) >> 10,
+		   READ_ONCE(plc->pool.hits), READ_ONCE(plc->pool.misses));
 	return 0;
 }
 
@@ -749,13 +999,259 @@ static const struct drm_bridge_funcs plc_bridge_funcs = {
 	.atomic_reset			= drm_atomic_helper_bridge_reset,
 };
 
+/* ----------------------------------------------------------------------------------------- buffer memory */
+
+static void plc_pool_clear(struct plc_pool_mem *mem)
+{
+	size_t n;
+
+	for (n = 0; n < mem->size; n += SZ_256K) {
+		memset(mem->vaddr + n, 0, min_t(size_t, mem->size - n, SZ_256K));
+		cond_resched();
+	}
+	wmb();	/* write-combined: in memory before a device reads it */
+}
+
+/* Takes the oldest buffers out until the pool holds <keep> bytes and frees them; returns the bytes freed. */
+static size_t plc_pool_trim(struct plc_device *plc, size_t keep)
+{
+	struct plc_pool *pool = &plc->pool;
+	struct plc_pool_mem *mem, *next;
+	LIST_HEAD(out);
+	size_t freed = 0;
+
+	spin_lock(&pool->lock);
+	while (pool->bytes > keep) {
+		mem = list_first_entry_or_null(&pool->clean, struct plc_pool_mem, node);
+		if (!mem)
+			mem = list_first_entry_or_null(&pool->dirty, struct plc_pool_mem, node);
+		if (!mem)
+			break;		/* the rest is being cleared */
+		list_move_tail(&mem->node, &out);
+		pool->bytes -= mem->size;
+		freed += mem->size;
+	}
+	spin_unlock(&pool->lock);
+
+	list_for_each_entry_safe(mem, next, &out, node) {
+		dma_free_wc(plc->dev, mem->size, mem->vaddr, mem->dma_addr);
+		kfree(mem);
+	}
+	return freed;
+}
+
+static void plc_pool_work(struct work_struct *work)
+{
+	struct plc_pool *pool = container_of(work, struct plc_pool, work);
+	struct plc_pool_mem *mem;
+
+	for (;;) {
+		spin_lock(&pool->lock);
+		mem = list_first_entry_or_null(&pool->dirty, struct plc_pool_mem, node);
+		if (mem)
+			list_del(&mem->node);
+		spin_unlock(&pool->lock);
+		if (!mem)
+			return;
+		plc_pool_clear(mem);
+		spin_lock(&pool->lock);
+		list_add_tail(&mem->node, &pool->clean);
+		spin_unlock(&pool->lock);
+	}
+}
+
+/* Zeroed memory of a freed buffer of this size, if there is one. */
+static void *plc_pool_get(struct plc_device *plc, size_t size, dma_addr_t *dma_addr)
+{
+	struct plc_pool *pool = &plc->pool;
+	struct plc_pool_mem *mem, *found = NULL;
+	bool dirty = false;
+	void *vaddr;
+
+	if (size < PLC_POOL_MIN)
+		return NULL;
+
+	spin_lock(&pool->lock);
+	list_for_each_entry(mem, &pool->clean, node) {
+		if (mem->size == size) {
+			found = mem;
+			break;
+		}
+	}
+	if (!found) {
+		list_for_each_entry(mem, &pool->dirty, node) {
+			if (mem->size == size) {
+				found = mem;
+				dirty = true;
+				break;
+			}
+		}
+	}
+	if (found) {
+		list_del(&found->node);
+		pool->bytes -= size;
+		pool->hits++;
+	} else {
+		pool->misses++;
+	}
+	spin_unlock(&pool->lock);
+	if (!found)
+		return NULL;
+
+	if (dirty)
+		plc_pool_clear(found);
+	vaddr = found->vaddr;
+	*dma_addr = found->dma_addr;
+	kfree(found);
+	return vaddr;
+}
+
+/* Keeps the memory of a buffer that is being freed; false: not kept, the caller frees it. */
+static bool plc_pool_put(struct plc_device *plc, void *vaddr, dma_addr_t dma_addr, size_t size)
+{
+	size_t limit = (size_t)min(READ_ONCE(pool_mb), 1024U) * SZ_1M;
+	struct plc_pool *pool = &plc->pool;
+	struct plc_pool_mem *mem;
+
+	if (size < PLC_POOL_MIN || size > limit) {
+		plc_pool_trim(plc, limit);
+		return false;
+	}
+	mem = kmalloc(sizeof(*mem), GFP_KERNEL | __GFP_NOWARN);
+	if (!mem)
+		return false;
+	mem->vaddr = vaddr;
+	mem->dma_addr = dma_addr;
+	mem->size = size;
+
+	plc_pool_trim(plc, limit - size);
+	spin_lock(&pool->lock);
+	list_add_tail(&mem->node, &pool->dirty);
+	pool->bytes += size;
+	spin_unlock(&pool->lock);
+	queue_work(system_unbound_wq, &pool->work);
+	return true;
+}
+
+static unsigned long plc_pool_count(struct shrinker *shrinker, struct shrink_control *sc)
+{
+	struct plc_device *plc = shrinker->private_data;
+	unsigned long pages = READ_ONCE(plc->pool.bytes) >> PAGE_SHIFT;
+
+	return pages ?: SHRINK_EMPTY;
+}
+
+static unsigned long plc_pool_scan(struct shrinker *shrinker, struct shrink_control *sc)
+{
+	struct plc_device *plc = shrinker->private_data;
+	size_t bytes = READ_ONCE(plc->pool.bytes), want = sc->nr_to_scan << PAGE_SHIFT;
+	size_t freed = plc_pool_trim(plc, bytes > want ? bytes - want : 0);
+
+	return freed ? freed >> PAGE_SHIFT : SHRINK_STOP;
+}
+
+static void plc_pool_release(struct drm_device *drm, void *data)
+{
+	struct plc_device *plc = data;
+
+	shrinker_free(plc->pool.shrinker);
+	cancel_work_sync(&plc->pool.work);
+	plc_pool_trim(plc, 0);
+}
+
+static int plc_pool_init(struct plc_device *plc)
+{
+	struct plc_pool *pool = &plc->pool;
+
+	spin_lock_init(&pool->lock);
+	INIT_LIST_HEAD(&pool->clean);
+	INIT_LIST_HEAD(&pool->dirty);
+	INIT_WORK(&pool->work, plc_pool_work);
+	pool->shrinker = shrinker_alloc(0, "drm-pl-compositor-pool");
+	if (!pool->shrinker)
+		return -ENOMEM;
+	pool->shrinker->count_objects = plc_pool_count;
+	pool->shrinker->scan_objects = plc_pool_scan;
+	pool->shrinker->batch = SZ_4M >> PAGE_SHIFT;	/* about one buffer */
+	pool->shrinker->private_data = plc;
+	shrinker_register(pool->shrinker);
+	return drmm_add_action_or_reset(&plc->drm, plc_pool_release, plc);
+}
+
+static void plc_gem_free(struct drm_gem_object *obj)
+{
+	struct drm_gem_dma_object *dma_obj = to_drm_gem_dma_obj(obj);
+
+	if (dma_obj->vaddr && plc_pool_put(to_plc(obj->dev), dma_obj->vaddr, dma_obj->dma_addr, obj->size))
+		dma_obj->vaddr = NULL;
+	drm_gem_dma_free(dma_obj);
+}
+
+/* drm_gem_dma_default_funcs with our own free: only for the dumb buffers from plc_gem_create(), never for imports */
+static const struct drm_gem_object_funcs plc_gem_funcs = {
+	.free		= plc_gem_free,
+	.print_info	= drm_gem_dma_object_print_info,
+	.get_sg_table	= drm_gem_dma_object_get_sg_table,
+	.vmap		= drm_gem_dma_object_vmap,
+	.mmap		= drm_gem_dma_object_mmap,
+	.vm_ops		= &drm_gem_dma_vm_ops,
+};
+
+/* drm_gem_dma_create() with the memory from the pool where possible */
+static struct drm_gem_dma_object *plc_gem_create(struct plc_device *plc, size_t size)
+{
+	struct drm_gem_dma_object *dma_obj;
+	int ret;
+
+	size = round_up(size, PAGE_SIZE);
+	dma_obj = kzalloc(sizeof(*dma_obj), GFP_KERNEL);
+	if (!dma_obj)
+		return ERR_PTR(-ENOMEM);
+	dma_obj->base.funcs = &plc_gem_funcs;
+	ret = drm_gem_object_init(&plc->drm, &dma_obj->base, size);
+	if (ret) {
+		kfree(dma_obj);
+		return ERR_PTR(ret);
+	}
+	ret = drm_gem_create_mmap_offset(&dma_obj->base);
+	if (ret)
+		goto error;
+
+	dma_obj->vaddr = plc_pool_get(plc, size, &dma_obj->dma_addr);
+	if (!dma_obj->vaddr)
+		dma_obj->vaddr = dma_alloc_wc(plc->dev, size, &dma_obj->dma_addr, GFP_KERNEL | __GFP_NOWARN);
+	/* the pool may hold what is missing */
+	if (!dma_obj->vaddr && plc_pool_trim(plc, 0))
+		dma_obj->vaddr = dma_alloc_wc(plc->dev, size, &dma_obj->dma_addr, GFP_KERNEL | __GFP_NOWARN);
+	if (!dma_obj->vaddr) {
+		ret = -ENOMEM;
+		goto error;
+	}
+	return dma_obj;
+
+error:
+	drm_gem_object_put(&dma_obj->base);
+	return ERR_PTR(ret);
+}
+
 /* ---------------------------------------------------------------------------------------------- device */
 
 static int plc_dumb_create(struct drm_file *file_priv, struct drm_device *drm,
 			   struct drm_mode_create_dumb *args)
 {
+	struct drm_gem_dma_object *dma_obj;
+	int ret;
+
 	args->pitch = ALIGN(DIV_ROUND_UP(args->width * args->bpp, 8), 64);
-	return drm_gem_dma_dumb_create_internal(file_priv, drm, args);
+	/* Off 2026-12-25: buffer pool */
+	/* return drm_gem_dma_dumb_create_internal(file_priv, drm, args); */
+	args->size = (u64)args->pitch * args->height;
+	dma_obj = plc_gem_create(to_plc(drm), args->size);
+	if (IS_ERR(dma_obj))
+		return PTR_ERR(dma_obj);
+	ret = drm_gem_handle_create(file_priv, &dma_obj->base, &args->handle);
+	drm_gem_object_put(&dma_obj->base);	/* the handle holds it now */
+	return ret;
 }
 
 static struct drm_framebuffer *plc_fb_create(struct drm_device *drm, struct drm_file *file_priv,
@@ -780,9 +1276,48 @@ static const struct drm_mode_config_funcs plc_mode_config_funcs = {
 	.atomic_commit	= drm_atomic_helper_commit,
 };
 
+/*
+ * drm_atomic_helper_commit_tail_rpm() (planes only on an active CRTC), and the first picture after a mode set waits
+ * for "aosp,sync-frames" frames without data enable and "aosp,start-frames" empty frames.
+ */
+static void plc_atomic_commit_tail(struct drm_atomic_state *state)
+{
+	struct drm_device *drm = state->dev;
+	struct plc_device *plc = to_plc(drm);
+	int frames = start_frames >= 0 ? min(start_frames, 60) : min(plc->start_frames, 60U);
+	int syncs;
+	struct drm_crtc_state *crtc_state;
+	struct drm_crtc *crtc;
+	int i, n;
+
+	drm_atomic_helper_commit_modeset_disables(drm, state);
+	syncs = plc_sync_frames(plc);
+	drm_atomic_helper_commit_modeset_enables(drm, state);
+
+	for_each_new_crtc_in_state(state, crtc, crtc_state, i) {
+		/* no_restart: the display has been following the core since the boot loader */
+		if (!crtc_state->active || !drm_atomic_crtc_needs_modeset(crtc_state) || plc->no_restart)
+			continue;
+		for (n = 0; n < syncs; n++)
+			drm_crtc_wait_one_vblank(crtc);
+		if (syncs)
+			plc_end_sync_frames(plc, crtc);
+		for (n = 0; n < frames; n++)
+			drm_crtc_wait_one_vblank(crtc);
+	}
+
+	drm_atomic_helper_commit_planes(drm, state, DRM_PLANE_COMMIT_ACTIVE_ONLY);
+	drm_atomic_helper_fake_vblank(state);
+	drm_atomic_helper_commit_hw_done(state);
+	drm_atomic_helper_wait_for_vblanks(drm, state);
+	drm_atomic_helper_cleanup_planes(drm, state);
+}
+
 /* planes only on an active CRTC: the first commit after enabling latches at its first vertical blanking */
 static const struct drm_mode_config_helper_funcs plc_mode_config_helpers = {
-	.atomic_commit_tail = drm_atomic_helper_commit_tail_rpm,
+	/* Off 2026-12-24: aosp,start-frames */
+	/* .atomic_commit_tail = drm_atomic_helper_commit_tail_rpm, */
+	.atomic_commit_tail = plc_atomic_commit_tail,
 };
 
 DEFINE_DRM_GEM_DMA_FOPS(plc_fops);
@@ -867,6 +1402,7 @@ static int plc_probe(struct platform_device *pdev)
 	plc->num_layers = min_t(u32, cfg & 0xf, PLC_MAX_LAYERS);
 	plc->num_yuv = min_t(u32, (cfg >> 4) & 0xf, plc->num_layers);	/* 0 in cores before 2026-12-19 */
 	plc->max_width = cfg >> 16;
+	plc->scaler = cfg & PLC_CONFIG_SCALER;			/* 0 in cores before 2026-12-25 */
 	if (!plc->num_layers || !plc->max_width)
 		return dev_err_probe(dev, -ENODEV, "CONFIG %08x\n", cfg);
 
@@ -874,9 +1410,15 @@ static int plc_probe(struct platform_device *pdev)
 		plc->output |= (v & 7) << 4;
 	if (of_property_read_bool(dev->of_node, "aosp,lsb-align"))
 		plc->output |= PLC_OUTPUT_LSB;
+	plc->sync_active_high = of_property_read_bool(dev->of_node, "aosp,sync-active-high");
+	of_property_read_u32(dev->of_node, "aosp,start-frames", &plc->start_frames);
+	of_property_read_u32(dev->of_node, "aosp,sync-frames", &plc->sync_frames);
 
-	/* stopped, events cleared */
-	plc_write(plc, PLC_CTRL, 0);
+	/* stopped, events cleared; with a boot picture: no interrupts, but running */
+	plc->boot_picture = plc_boot_picture_on(plc);
+	plc->boot_frames = plc_read(plc, PLC_FRAMES);
+	plc->boot_time = ktime_get();
+	plc_set_ctrl(plc, plc->boot_picture ? PLC_CTRL_ENABLE : 0, 0, false);
 	plc_write(plc, PLC_STATUS, PLC_STATUS_EVENTS);
 
 	plc->pclk = devm_clk_get(dev, "pclk");
@@ -901,6 +1443,10 @@ static int plc_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
+	ret = plc_pool_init(plc);
+	if (ret)
+		return ret;
+
 	ret = plc_kms_init(plc);
 	if (ret)
 		return ret;
@@ -913,14 +1459,26 @@ static int plc_probe(struct platform_device *pdev)
 	drm_mode_config_reset(&plc->drm);
 	drm_debugfs_add_file(&plc->drm, "plc_status", plc_status_show, NULL);
 
+	/*
+	 * The boot picture needs its pixel clock until the first mode set, which goes on using it. Only here: a probe that is
+	 * deferred must not switch it off again. Until now the DPSUB driver, which keeps a boot picture as well, holds it.
+	 */
+	if (plc->boot_picture && !clk_prepare_enable(plc->pclk)) {
+		plc->pclk_on = true;
+		dev_info(dev, "boot picture kept until the first mode is set\n");
+	}
+
 	ret = drm_dev_register(&plc->drm, 0);
 	if (ret) {
 		drm_kms_helper_poll_fini(&plc->drm);
+		if (plc->pclk_on)
+			clk_disable_unprepare(plc->pclk);
 		return ret;
 	}
 	drm_client_setup_with_fourcc(&plc->drm, DRM_FORMAT_XRGB8888);
 
-	dev_info(dev, "%u layers, %u pixel line buffers, lane order %u%s\n", plc->num_layers, plc->max_width,
+	dev_info(dev, "%u layers, %u pixel line buffers%s, lane order %u%s\n", plc->num_layers, plc->max_width,
+		 plc->scaler ? ", scaler" : "",
 		 (plc->output >> 4) & 7, plc->output & PLC_OUTPUT_LSB ? ", LSB aligned" : "");
 	return 0;
 }

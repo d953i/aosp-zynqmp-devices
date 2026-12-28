@@ -53,20 +53,19 @@ differs. The KV260 runs the same Android and kernel as the ZCU104.
     - DisplayPort with audio and brightness
     - R5F, EEPROM, Ethernet, USB, SATA
     - No hardware video codecs (software codecs only), no PL compositor
-    - Video playback: H.264 720p30 at 24 frames/s, HEVC 1080p30 at 12 frames/s (software decoders, below real time)
+    - Video playback: H.264 720p30 at 30 frames/s (full rate); HEVC 1080p30 stutters (software decoders, up to 27 frames/s)
   - **zcu104_vcu** (`ZCU104_PL=zcu104_vcu`, the default): supported
     - Everything in this README except HDMI output and input (those are `zcu104_trd`)
     - VCU H.264 encoder and H.264/HEVC decoder in MediaCodec (zero-copy; decoder only takes contiguous buffers it
       can address)
-    - PL 8-plane display compositor (RGB and YUV planes)
+    - PL 8-plane display compositor (RGB and YUV planes, with a scaler)
     - PL RGBA->NV12 converter
     - USB webcams as Android cameras (external camera HAL, SELinux enforcing)
     - Settings > About shows the loaded bitstream: "ZCU104 · Bitstream: VCU, built ..."
     - Prebuilt design included (`bootfw/xsa/zcu104_vcu.xsa`, bitstream also in `bitstreams/`); its PS setup
       (DDR4-2400) is also used by `zcu104_trd`
     - No PL pins and no PL DDR: any stock ZCU104
-    - Video playback: H.264 720p30 at 30, HEVC 1080p30 at 30, H.264 1080p60 at 40 frames/s (VCU, full rate up to
-      1080p30)
+    - Video playback: H.264 720p30 at 30, HEVC 1080p30 at 30, H.264 1080p60 at 60 frames/s (VCU, full rate)
   - **zcu104_trd** (`ZCU104_PL=zcu104_trd`): supported, AMD's design not included (You have to download from AMD)
     - AMD's ZCU104 VCU HDMI ROI targeted reference design (TRD) 2020.2 (latest released)
     - HDMI input as an Android camera (HDMI Input app: view and record)
@@ -81,15 +80,16 @@ differs. The KV260 runs the same Android and kernel as the ZCU104.
     - The K26 SOM's processing system only, no bitstream
     - Android on the A53s (4 GB DDR4), Mali-400 composition
     - DisplayPort, Ethernet, 4 USB 3.0 host ports, R5F, EEPROM
-    - Boot firmware in the SOM's QSPI flash (written once from Kria Ubuntu), Android on the microSD card
+    - Boot firmware in the SOM's QSPI flash (written once from Kria Ubuntu), Android on the microSD card or on the
+      production SOM's eMMC
     - Production SOM (with eMMC) and starter-kit SOM: one image for both
-    - No hardware video codecs (software codecs only), no HDMI (the KV260's HDMI port needs the PL)
+    - No hardware video codecs (software codecs only), no HDMI ([limits](#7-limitations))
     - See [Board `kv260`](#board-kv260)
   - **kv260_plc** (`KV260_PL=kv260_plc`, the default): supported
     - Everything of `kv260`, plus the PL design with the VCU, three cameras and the display compositor
     - VCU H.264 encoder and H.264/HEVC decoder in MediaCodec, as `zcu104_vcu`
     - Three cameras for Android: two AR1335 (IAS connectors) and a Raspberry Pi camera connector with an IMX519
-    - PL 5-plane display compositor, PL RGBA->NV12 converter
+    - PL 5-plane display compositor with a scaler, PL RGBA->NV12 converter
     - d9ISP, our raw camera pipeline in the PL, for two of the cameras ([blocks](#d9isp), [modes](#camera-modes))
     - Open Camera modified for d9ISP: a panel with the settings of every ISP block next to the live preview
     - Prebuilt design included (`bootfw/xsa/kv260_plc.xsa`)
@@ -107,7 +107,7 @@ decode them (CPU only); details in [PL design `zcu104_vcu`](#pl-design-zcu104_vc
 | **Android** | AOSP 17 QPR2 (`android17-qpr2-release`), 64-bit only, target level 202604, API 37 | the same |
 | **Kernel** | ACK android17-6.18 (`gki_defconfig` + Android base config + a ZynqMP fragment), one Image, drivers built in | the same Image, the kernel's K26 + KV260 device trees |
 | **Boot** | AMD `xilinx_v2026.2` FSBL, PMU firmware, TF-A, U-Boot with Android A/B slots and fastboot over Ethernet; BOOT.BIN on the SD card | the same, BOOT.BIN in the SOM's QSPI flash (Image A or B) |
-| **Storage** | microSD card or M.2 SATA SSD for Android; metadata encryption + FBE v2 | microSD card for Android; metadata encryption + FBE v2 |
+| **Storage** | microSD card or M.2 SATA SSD for Android; metadata encryption + FBE v2 | microSD card, or the production SOM's eMMC, for Android; metadata encryption + FBE v2 |
 
 ### Hardware support
 
@@ -123,6 +123,7 @@ decode them (CPU only); details in [PL design `zcu104_vcu`](#pl-design-zcu104_vc
 | **Board EEPROM** | board serial number as the Android serial number (`adb devices`, Settings); AIDL HAL |
 | **Ethernet** | GEM3 1 Gbit/s, DHCP; MAC address from the board EEPROM; adb over TCP |
 | **USB 3.0 host** | keyboard, mouse, storage, UVC webcams (external camera provider) |
+| **Touch screens** (USB) | a touch also wakes the screen from sleep, as the power key does |
 | **M.2 SATA** | Android on an SSD, fastboot writes it over Ethernet |
 | **Serial console** | USB-UART, 115200 8N1 |
 | **HDMI output** (zcu104_trd) | second display through video mixer (time limited evaluation licence) |
@@ -130,8 +131,7 @@ decode them (CPU only); details in [PL design `zcu104_vcu`](#pl-design-zcu104_vc
 
 On the KV260: DisplayPort, GPU, Ethernet, the four USB 3.0 host ports (behind the carrier's USB5744 hub), the
 Cortex-R5F cores, the SOM and carrier EEPROMs and the serial console as above. With `kv260_plc` also the VCU encoder
-and decoder and three cameras; CPU only has neither. No HDMI in both (the KV260's HDMI output needs a PL design that
-drives it) and no M.2 SATA on the carrier.
+and decoder and three cameras; CPU only has neither. No HDMI in both ([limits](#7-limitations)) and no M.2 SATA on the carrier.
 
 ### PL design `zcu104_vcu`
 
@@ -140,8 +140,8 @@ The PL design (`scripts/zcu104_pl.conf`, prebuilt `bootfw/xsa/zcu104_vcu.xsa`) u
 - **8-plane display compositor** (DRM device `pl-compositor`, live input of the PS DisplayPort): drm_hwcomposer puts
   the Android layers on hardware planes, so the Mali-400 no longer composes the screen (wallpaper, launcher, apps and
   video on their own planes). The planes take RGB and YUV (NV12, NV16, YUYV...): the VCU decoder's frames go to the
-  screen without the GPU when the video is shown at its own size (720p on a 1280x720 screen). The planes do not scale:
-  a scaled video still goes through the GPU.
+  screen without the GPU, also when the video is scaled to the screen (1080p on a 1280x720 screen). The planes share one
+  bilinear scaler: up by any factor, down to 1/15.99. What does not fit into the time of a display line goes to the GPU.
 - **RGBA->NV12 converter** (`/dev/rgba2nv12`): turns the screen into the VCU encoder's input in under 1 ms per 720p
   frame, instead of a GPU pass per frame.
 - **VCU** (Allegro DVT encoder + AMD al5d decoder), its firmware in the image.
@@ -150,14 +150,14 @@ Video decoding, CPU only (Android's software decoders on the four A53s) vs CPU +
 
 | Clip | CPU only: decoded | CPU + PL: decoded | CPU + PL: shown by the player |
 |---|---|---|---|
-| H.264 720p30 (demo clip) | 24 (below real time) | 62 | 30 (full rate) |
-| HEVC 1080p30 (demo clip) | 12 (below real time) | 35 | 30 (full rate) |
-| H.264 1080p60 | | | 40 |
+| H.264 720p30 (demo clip) | 50 | 84 | 30 (full rate) |
+| HEVC 1080p30 (demo clip) | 27 (below real time) | 42 | 30 (full rate) |
+| H.264 1080p60 | | | 60 (full rate) |
 
 "Decoded": `c2dec_test <clip> - <decoder>`, decoding as fast as possible, each frame copied to CPU memory (that copy
 limits the VCU figures; the VCU alone decodes 1080p60 at ~175 frames/s). "Shown": frames the player put on the
-screen (SurfaceFlinger), with zero-copy output. On a CPU-only image the player has only the software decoders, so
-both demo clips stutter there.
+screen (SurfaceFlinger), with zero-copy output. On a CPU-only image with its
+software decoders the 720p clip plays at full rate, the 1080p clip shows about half of its frames.
 
 ### PL design `zcu104_trd`
 
@@ -225,7 +225,9 @@ ZCU104, with these differences:
 - **Both SOMs:** the production SOM (SM-K26, with eMMC) and the starter-kit SOM (SMK-K26, no eMMC) have their own
   device trees; vendor_boot has both and U-Boot picks the one of the SOM it runs on. The boot firmware is built for
   the production SOM by default; `KV260_SOM=smk ./a17_5_bootfw.sh kv260` for the starter-kit SOM.
-- **Android on the microSD card only** (the carrier has no M.2 SATA; the production SOM's eMMC is not used).
+- **Android on the microSD card or on the production SOM's eMMC** ([5.4](#54-kv260); the carrier has no M.2 SATA). At
+  power-on U-Boot starts an Android SD card if there is one, else any other SD card (Ubuntu), and without a card Android
+  from the eMMC. Android on the eMMC and Ubuntu on a card can so share a board.
 - **Settings > About** shows "KV260 · No bitstream" (CPU only) or "KV260 · Bitstream: PLC, built ..." (`kv260_plc`).
 
 ### PL design `kv260_plc`
@@ -306,6 +308,7 @@ The device tree is the kernel's KV260 tree plus three overlays in `kernel/files`
 | **Video demo** | [Next Player](https://github.com/anilbeesetti/nextplayer) and two Big Buck Bunny clips with sound (H.264 720p30, HEVC 1080p30) in `Movies/Demo`, decoded by the VCU |
 | **Open Camera** | [Open Camera](https://opencamera.org.uk) 1.57 (GPL-3.0), modified to support [d9ISP](#d9isp): a panel with the ISP's settings next to the live preview; for the KV260's three cameras (`kv260_plc` only; our changes are in `patches/vendor/amd/external/opencamera`) |
 | **Google Chrome** | optional: preinstalled when you give the build its APK (`CHROME_APK=`, see below); not included, Google does not allow redistributing it |
+| **Updater** | installs updates over the network from your own update server ([5.3](#53-updates)), also in Settings > System > System updates |
 | **RpuDemo** | app for the Cortex-R5F: start/stop the core, rpmsg round trip (~1 ms), counting primes on the R5 next to the same code in Java on an A53 |
 | **`rpu_tool`** | R5 cores from the shell: status, start, stop, info, send, ping |
 | **`eeprom_tool`** | board ID and the EEPROM's free area from the shell |
@@ -316,6 +319,7 @@ The device tree is the kernel's KV260 tree plus three overlays in `kernel/files`
 
 - Six build steps from an empty folder to an SD card image (section 4): kernel, boot firmware, AOSP, SD package.
 - SD card writers for Linux and Windows with a read-back check; updates over Ethernet with fastboot, user data kept.
+- Updates over the network (A/B) with the Updater app, a build step that makes the packages and a small server for them.
 - Android on the SD card or the SSD, switchable without reflashing; both A/B slots filled, U-Boot falls back to b.
 
 ## 2. What you need
@@ -395,6 +399,7 @@ boot firmware, [5.4](#54-kv260); `pl.bin` + `pl.scr` in `deploy/` are the PL des
 | `a17_5_bootfw.sh` | 5 min | `vendor/amd/zcu104/bootfw/BOOT.BIN` (FSBL, PMU firmware, TF-A, U-Boot, PL bitstream) |
 | `a17_6_build.sh` | ~2 h first time | Android images in `out_amd_zcu104/target/product/zcu104` |
 | `a17_7_sd_images.sh` | 10 min | `out_amd_zcu104/deploy/` (images + flash scripts), `out_amd_zcu104/sdcard/` (SD card package) |
+| `a17_8_ota.sh` | as `a17_6` | instead of `a17_6` and `a17_7` for a network update: the signed A/B package in `~/ota_zynqmp` ([5.3](#53-updates)) |
 
 Each step prints its progress, keeps a log in `out_amd_zcu104/` and stops with a message when something fails.
 `a17_3` and `a17_4` can be run again any time: they reset the projects they patch and apply everything again.
@@ -431,7 +436,8 @@ have ready SD card images:
 | `kv260_BOOT_sm.BIN` / `kv260_BOOT_smk.BIN` | KV260 boot firmware for the QSPI, the same for both of its images: production SOM (with eMMC) / starter-kit SOM (no eMMC) |
 
 1. KV260 only: boot firmware into the QSPI once, as in [5.4](#54-kv260) step 1. A BOOT.BIN built from this repository before
-   2026-12-22 does not load the PL design: update it for `kv260_plc`.
+   2026-12-22 does not load the PL design: update it for `kv260_plc`. Android on the eMMC needs a BOOT.BIN from
+   2026-12-24 or later.
 2. Put one image, its `.sha256` file and the writers (`a17_sd_write.sh`, or `write_sd_windows.cmd` and
    `a17_sd_write.ps1`) into one folder and write the card as in [5.1](#51-sd-card) step 2. On the
    ZCU104 the boot firmware is on the card too.
@@ -501,6 +507,22 @@ After a new build (`a17_7_sd_images.sh`), only the changed images, keeping user 
 
 Every writer fills slots a and b with the same images, so U-Boot can fall back to b.
 
+**Over the network (OTA)**, for boards that already run Android from this repository of 2026-12-28 or later; user data stays:
+
+1. Once, on the build host or any Linux machine that has the packages: `scripts/ota/install_ota_server.sh [port, default 8090]`
+   installs a small read-only web server (systemd service `zynqmp-ota`) for the packages in `~/ota_zynqmp`.
+2. For every update: `a17_4` as for an image, then `./a17_8_ota.sh zcu104 "what is new"` (or `kv260`): builds, makes the signed
+   A/B package and publishes it for the board and PL design it was built for. The last two packages are kept.
+3. On the board: app **Updater** (or Settings > System > System updates), enter the server's address
+   (`http://<server>:8090`), then Check for updates > Install > Restart now.
+
+The update goes into the slot that is not running; if it does not start, U-Boot goes back to the old slot after six tries. The
+package does not contain the boot firmware and the bitstream: when a new build changes them, write `BOOT.BIN` (KV260: `pl.bin`
+and `pl.scr` on the FAT partition) first. The packages are signed with the build's key, by default AOSP's public test key, and
+the server uses plain HTTP: use it in your own network only.
+
+There is no public update server: the images on the Releases page get no updates by themselves.
+
 ### 5.4 KV260
 
 The KV260 boots from the SOM's QSPI flash, so its boot firmware (`out_amd_kv260/deploy/BOOT.BIN`) goes there once;
@@ -533,8 +555,23 @@ documentation.
 Card into the KV260, monitor/Ethernet/keyboard (and cameras) connected, power on: U-Boot finds Android on the card and boots it
 (the first boot formats the user data and takes a few minutes).
 
+**3. Android on the eMMC** (optional, production SOM only): start Android from the SD card as in step 2, then write the same
+image to the eMMC with `a17_emmc_write.sh` (in `out_amd_kv260/sdcard/` and in the release). It runs on the board and
+**erases the whole eMMC**:
+
+```
+adb connect <board ip>:5555
+adb root
+adb connect <board ip>:5555
+adb push kv260_a17_sd.img.zip kv260_a17_sd.img.sha256 a17_emmc_write.sh /data/local/tmp/
+adb shell -t sh /data/local/tmp/a17_emmc_write.sh /data/local/tmp/kv260_a17_sd.img.zip
+```
+
+It also runs in Ubuntu on the board (`sudo sh a17_emmc_write.sh <image>.zip`). Then power off, take the SD card out and power
+on. The boot firmware in the QSPI must be from 2026-12-24 or later.
+
 **Updates** over Ethernet as on the ZCU104 ([5.3](#53-updates)): `adb reboot bootloader`, then
-`out_amd_kv260/deploy/a17_fastboot_flash.sh -u <board ip>`. It writes the SD card's Android partitions only (no
+`out_amd_kv260/deploy/a17_fastboot_flash.sh -u <board ip>`. It writes the Android partitions of the disk that U-Boot chose only (no
 `-m`, `-g`, `-S`: no SSD on the KV260) and never the QSPI boot firmware or the PL design on the FAT partition. `a17_sd_update.sh` / `./a17_7_sd_update.sh
 kv260` update a card in a card reader.
 
@@ -562,8 +599,7 @@ kv260` update a card in a card reader.
   software rendering (WebView, Chrome) or do not start.
 - **Boot:** the ZynqMP boot ROM cannot boot from SATA: BOOT.BIN is always on the microSD card, also when Android
   runs from the SSD. The SD card runs at 50 MHz (3.3 V, ~22 MB/s): Android is noticeably faster from the SSD.
-- **VCU decoder:** 8-bit 4:2:0 only (no 10-bit), no resolution change within a stream. 1080p60 is shown at ~40
-  frames/s on the 1280x720 screen (the Mali-400 scaling the NV12 frames is the likely limit). Zero-copy is chosen
+- **VCU decoder:** 8-bit 4:2:0 only (no 10-bit), no resolution change within a stream. Zero-copy is chosen
   per stream: a player that changes its output surface during playback, or hands over buffers the VCU cannot use
   later in a stream, ends that stream's decoding instead of falling back to the copy. The kernel driver does not
   yet reject non-contiguous buffers (Android's gralloc buffers are contiguous, so players are not affected).
@@ -572,11 +608,13 @@ kv260` update a card in a card reader.
   a GKI build (ZynqMP has no GKI support), so vendor kernel modules cannot be added without rebuilding the kernel.
 - **Board EEPROM:** writing the free area (from 0x100) through the HAL is not tested yet; without a board EEPROM
   the serial number comes from the device DNA (also not tested yet, the ZCU104 has an EEPROM).
-- **Updates:** A/B slots with fastboot, no OTA updates (no Virtual A/B).
+- **Updates:** plain A/B slots (no Virtual A/B); full packages only, no incremental ones. Boot firmware and bitstream are not
+  part of a network update.
 - **Build host:** the AOSP build needs ~4 GB of RAM per job: with 64 GB use `JOBS=14` or fewer, more jobs run out
   of memory.
-- **KV260:** no HDMI output. The boot firmware goes into QSPI from Kria Ubuntu ([5.4](#54-kv260)); Android runs from
-  the microSD card only. The starter-kit SOM's boot firmware and device tree are built but not tested (tested on the
+- **KV260:** use the DisplayPort connector. The carrier's HDMI connector gets the same picture through a splitter chip, but
+  the monitor we tried there gave Android no EDID (display modes), so it is not supported. The boot firmware goes into
+  QSPI from Kria Ubuntu ([5.4](#54-kv260)). The starter-kit SOM's boot firmware and device tree are built but not tested (tested on the
   production SOM).
 - **zcu104_trd:** AMD's design is not included (download it from AMD); its HDMI cores stop after about 4 hours
   (evaluation licence, reboot to restart them); no VCU decoder, no HDMI audio. See
@@ -597,7 +635,7 @@ Products and board files at the top, everything else next to them.
 | `bootfw/` | U-Boot config fragment and patches, the board parts of `a17_5` (`zcu104/`, `kv260/`), the zcu104_vcu and kv260_plc XSAs (`xsa/`; AMD's TRD XSA goes there too, you add it) |
 | `bitstreams/` | prebuilt bitstreams (`zcu104_vcu.bit`, the same as in the XSA): the one BOOT.BIN gets by default |
 | `patches/<project>/` | patches on AOSP / GloDroid projects (drm_hwcomposer, Mesa, v4l2_codec2, frameworks, minigbm) |
-| `scripts/` | build steps `a17_*.sh`, PL design switches `zcu104_pl.conf` and `kv260_pl.conf`, flashing (`fastboot/`), SD card tools (`sdcard/`) |
+| `scripts/` | build steps `a17_*.sh`, PL design switches `zcu104_pl.conf` and `kv260_pl.conf`, flashing (`fastboot/`), SD card and eMMC tools (`sdcard/`), update server (`ota/`) |
 | `docs/` | the demo GIF and the screenshots of this README |
 
 ## 9. Licences

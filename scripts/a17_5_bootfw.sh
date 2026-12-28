@@ -67,7 +67,8 @@ copy_src $BL/embeddedsw $B/embeddedsw
 copy_src $BL/arm-trusted-firmware $B/arm-trusted-firmware
 copy_src $BL/u-boot-xlnx $B/u-boot
 # our U-Boot patches (on the copy): 0001 fastboot block backend, 0002 bootmeth_android on any block device (mainline:
-# MMC only), 0003 fastboot disk from the environment, 0004 serial number from the board EEPROM or the device DNA
+# MMC only), 0003 fastboot disk from the environment, 0004 serial number from the board EEPROM or the device DNA,
+# 0005 display driver without a monitor, 0006 logo in the middle, 0007 the logo on the PL compositor (only with their options)
 for p in $TOP/bootfw/u-boot-patches/*.patch; do
     [ -f "$p" ] || continue
     echo "U-Boot patch: $(basename $p)"

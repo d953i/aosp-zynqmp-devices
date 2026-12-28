@@ -107,6 +107,10 @@ apply_patch() {   # <project dir> <patch>
 # setprop debug.mesa.lima.debug notiling (apps started afterwards get linear buffers again).
 for p in $GD_PP/patches-aosp/glodroid/vendor/mesa3d/*.patch; do
     case $(basename $p) in 0002-lima-Disable-tiling-for-all-buffers*) echo "skipped: $(basename $p)"; continue ;; esac
+    # Not GloDroid 0001 "egl: android: Dequeue buffer for the next frame" either (Off 2026-12-26): it saves 0.14 ms, but with
+    # BLASTBufferQueue the buffer is often not free yet at that point. The render thread waited for it (up to 11 ms), and
+    # Choreographer took that for a full queue and skipped a frame in each movement (app drawer, shade).
+    case $(basename $p) in 0001-egl-android-Dequeue-buffer-for-the-next-frame*) echo "skipped: $(basename $p)"; continue ;; esac
     apply_patch $AOSP/external/mesa3d $p
 done
 for proj in $OURS; do

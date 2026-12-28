@@ -258,7 +258,7 @@ board_dtb_check() {
 }
 
 # PL files for the SD card (see board_config): $DEST/pl/{pl.bin,pl.cmd,pl.scr}, or no $DEST/pl without a PL design.
-# pl.cmd runs in the QSPI U-Boot's boot command (source), which has set plp = the FAT partition's number on mmc 1.
+# pl.cmd runs in the QSPI U-Boot's boot command (source), which has set plp = the FAT partition's number on mmc ${ad}.
 # Plain top-level commands and && chains only: hush may expand the ${...} of a whole if block before it runs.
 board_pl_files() {
     rm -rf $DEST/pl
@@ -277,9 +277,10 @@ writes = pat.findall(c)
 if not writes:
     sys.exit("PL XSA psu_init: no AFI width writes")
 print("# %s (%s): PL design for Android on the KV260, made by a17_5_bootfw.sh (bootfw/kv260/board.sh)" % (pl, bit))
-print("# sourced by the QSPI U-Boot before it boots Android (plp = FAT partition on mmc 1)")
+print("# sourced by the QSPI U-Boot before it boots Android (plp = FAT partition on mmc ad)")
 print("echo PL design %s: fpga load pl.bin" % pl)
-print("load mmc 1:${plp} 0x10000000 pl.bin && fpga load 0 0x10000000 ${filesize} && setenv amd_pl %s" % amd_pl)
+print("env exists ad || setenv ad 1")   # Android's disk; an older QSPI U-Boot (before 2026-12-24) knows only mmc 1
+print("load mmc ${ad}:${plp} 0x10000000 pl.bin && fpga load 0 0x10000000 ${filesize} && setenv amd_pl %s" % amd_pl)
 print("# PS-PL interface widths of the design (its psu_init; the Kria SOM boot firmware leaves them at 128 bit)")
 for name, mask, val in writes:
     d = re.search(r"^#define\s+%s\s+0[Xx]([0-9A-Fa-f]+)U?L?" % name, h, re.M)

@@ -1,0 +1,18 @@
+bootanimation: no empty frame before the stock logo at boot
+
+The stock animation showed a black frame before its first picture. At boot the display may still show the boot loader's logo
+(drm_hwcomposer patch 0007), which would go off for this frame. Unchanged at shutdown.   2026-12-24
+
+diff --git a/cmds/bootanimation/BootAnimation.cpp b/cmds/bootanimation/BootAnimation.cpp
+--- a/cmds/bootanimation/BootAnimation.cpp
++++ b/cmds/bootanimation/BootAnimation.cpp
+@@ -990,7 +990,8 @@ void BootAnimation::android(const Displa
+ 
+     glClearColor(0,0,0,1);
+     glClear(GL_COLOR_BUFFER_BIT);
+-    eglSwapBuffers(mEgl, display.eglSurface);
++    // At boot the first frame is the logo already: the display may still show the boot loader's picture until then
++    if (mShuttingDown) eglSwapBuffers(mEgl, display.eglSurface);
+ 
+     // Blend state
+     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);

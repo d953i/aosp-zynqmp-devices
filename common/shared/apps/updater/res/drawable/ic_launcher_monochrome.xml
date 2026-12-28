@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright (C) 2026 Dmitriy Ivashin
+     SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
+     One colour, for themed icons. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="1227" android:viewportHeight="1227">
+    <group android:translateX="101.5" android:translateY="101.5">
+        <path android:strokeColor="#FFFFFF" android:strokeWidth="23" android:strokeLineCap="round" android:strokeLineJoin="round"
+            android:pathData="M329,216V262M329,762V808
+                M381,216V262M381,762V808
+                M433.5,216V262M433.5,762V808
+                M485.5,216V262M485.5,762V808
+                M538.5,216V262M538.5,762V808
+                M590.5,216V262M590.5,762V808
+                M642.5,216V262M642.5,762V808
+                M695,216V262M695,762V808
+                M216,329H262M762,329H808
+                M216,381H262M762,381H808
+                M216,433.5H262M762,433.5H808
+                M216,485.5H262M762,485.5H808
+                M216,538.5H262M762,538.5H808
+                M216,590.5H262M762,590.5H808
+                M216,642.5H262M762,642.5H808
+                M216,695H262M762,695H808" />
+        <path android:strokeColor="#FFFFFF" android:strokeWidth="13"
+            android:pathData="M306,260h411.5a46,46 0 0 1 46,46v411.5a46,46 0 0 1 -46,46h-411.5a46,46 0 0 1 -46,-46v-411.5a46,46 0 0 1 46,-46z" />
+        <path android:strokeColor="#FFFFFF" android:strokeWidth="27" android:strokeLineCap="round" android:strokeLineJoin="round"
+            android:pathData="M661.8,451.7A161.5,161.5 0 1 1 598,375.2" />
+        <path android:fillColor="#FFFFFF" android:strokeColor="#FFFFFF" android:strokeWidth="12" android:strokeLineCap="round" android:strokeLineJoin="round"
+            android:pathData="M625,355L632.5,408L579,404.5z" />
+        <path android:fillColor="#FFFFFF" android:strokeColor="#FFFFFF" android:strokeWidth="14" android:strokeLineCap="round" android:strokeLineJoin="round"
+            android:pathData="M512,428L578,505H533.5V596H490V505H445.5z" />
+    </group>
+</vector>

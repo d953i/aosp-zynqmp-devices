@@ -1,0 +1,16 @@
+// Copyright (C) 2026 Dmitriy Ivashin
+// SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
+//
+// Updater: OTA client. Asks an OTA server (ota/ota_server.py) for a newer build of this product and PL design and lets
+// update_engine stream it into the other slot. In the app list and Settings > System > "System updates".
+// update_engine's service and REBOOT need the platform certificate (sepolicy/platform_app.te).
+android_app {
+    name: "Updater",
+    srcs: ["src/**/*.java"],
+    platform_apis: true,
+    system_ext_specific: true,
+    certificate: "platform",
+    optimize: {
+        enabled: false,
+    },
+}

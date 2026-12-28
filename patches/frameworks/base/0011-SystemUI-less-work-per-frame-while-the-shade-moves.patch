@@ -1,0 +1,151 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] SystemUI: less work per frame while the shade moves
+
+- Flow.throttle(): keep the running timer and send the latest value when it ends. It was cancelled and started again for
+  each value, which throws an exception; the notification stack reports its locations in every frame. Same values at the
+  same times, except when a value comes in the very millisecond the period ends.
+- NotificationContentView: read the height of the action list once (reinflate()), not in every frame.
+- NotificationStackSizeCalculator: collect the children in a plain loop, not with two nested sequences.
+- KeyguardTransitionInteractor: no string of the transition step for a trace name in every frame.
+
+ZCU104: UI thread 506 -> 490 ms (523 -> 508 ms with more notifications) for one opening and closing of the shade.
+
+---
+diff --git a/packages/SystemUI/pods/util/kotlin/src/api/Flow.kt b/packages/SystemUI/pods/util/kotlin/src/api/Flow.kt
+index 57b64a386..896db48c2 100644
+--- a/packages/SystemUI/pods/util/kotlin/src/api/Flow.kt
++++ b/packages/SystemUI/pods/util/kotlin/src/api/Flow.kt
+@@ -18,6 +18,7 @@ package com.android.systemui.util.kotlin
+ 
+ import com.android.app.tracing.coroutines.launchTraced as launch
+ import com.android.systemui.util.time.SystemClock
++import java.util.concurrent.atomic.AtomicReference
+ import kotlin.math.max
+ import kotlin.time.Duration
+ import kotlin.time.Duration.Companion.milliseconds
+@@ -224,27 +225,27 @@ public fun <A> Flow<*>.sample(other: Flow<A>): Flow<A> = sample(other) { _, a ->
+ public fun <T> Flow<T>.throttle(periodMs: Long, clock: SystemClock): Flow<T> = channelFlow {
+     coroutineScope {
+         var previousEmitTimeMs = 0L
+-        var delayJob: Job? = null
+         var sendJob: Job? = null
+-        val outerScope = this
++        // The latest value, while sendJob waits for the end of the period; NoValue otherwise.
++        val pendingValue = AtomicReference<Any?>(NoValue)
+ 
+         collect {
+-            delayJob?.cancel()
++            // A waiting sendJob sends the latest value when the period ends. Do not cancel and start
++            // it again for each value: that costs an exception each time, and some flows emit in
++            // every frame.
++            if (pendingValue.getAndSet(it) !== NoValue) return@collect
+             sendJob?.join()
+             val currentTimeMs = clock.elapsedRealtime()
+             val timeSinceLastEmit = currentTimeMs - previousEmitTimeMs
+             val timeUntilNextEmit = max(0L, periodMs - timeSinceLastEmit)
+             if (timeUntilNextEmit > 0L) {
+-                // We create delayJob to allow cancellation during the delay period
+-                delayJob = launch {
++                sendJob = launch {
+                     delay(timeUntilNextEmit)
+-                    sendJob =
+-                        outerScope.launch(start = CoroutineStart.UNDISPATCHED) {
+-                            send(it)
+-                            previousEmitTimeMs = clock.elapsedRealtime()
+-                        }
++                    @Suppress("UNCHECKED_CAST") send(pendingValue.getAndSet(NoValue) as T)
++                    previousEmitTimeMs = clock.elapsedRealtime()
+                 }
+             } else {
++                pendingValue.set(NoValue)
+                 send(it)
+                 previousEmitTimeMs = currentTimeMs
+             }
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/domain/interactor/KeyguardTransitionInteractor.kt b/packages/SystemUI/src/com/android/systemui/keyguard/domain/interactor/KeyguardTransitionInteractor.kt
+index ec6354ecf..76908da3b 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/domain/interactor/KeyguardTransitionInteractor.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/domain/interactor/KeyguardTransitionInteractor.kt
+@@ -452,7 +452,8 @@ constructor(
+                                 if (step.transitionState == TransitionState.STARTED) {
+                                     startedEmitted = true
+                                 }
+-                                traceCoroutine("send($step)") { send(step) }
++                                // Runs in every frame of a transition: no string of the step here.
++                                traceCoroutine("send") { send(step) }
+                             }
+                         } finally {
+                             if (startedEmitted) {
+@@ -463,7 +464,7 @@ constructor(
+                                         value = 1f,
+                                         transitionState = TransitionState.FINISHED,
+                                     )
+-                                traceCoroutine("send($step)") { send(step) }
++                                traceCoroutine("send") { send(step) }
+                                 startedEmitted = false
+                             }
+                         }
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/notification/row/NotificationContentView.java b/packages/SystemUI/src/com/android/systemui/statusbar/notification/row/NotificationContentView.java
+index ab8fd55c0..b8259c7da 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/notification/row/NotificationContentView.java
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/notification/row/NotificationContentView.java
+@@ -103,6 +103,7 @@ public class NotificationContentView extends FrameLayout implements Notification
+     private final Rect mClipBounds = new Rect();
+ 
+     private int mMinContractedHeight;
++    private int mActionListHeight;
+     private int mMinSingleLineHeight;
+     private View mContractedChild;
+     private View mExpandedChild;
+@@ -264,6 +265,8 @@ public class NotificationContentView extends FrameLayout implements Notification
+     public void reinflate() {
+         mMinContractedHeight = getResources().getDimensionPixelSize(
+                 R.dimen.notification_content_min_height);
++        mActionListHeight = getResources().getDimensionPixelSize(
++                com.android.internal.R.dimen.notification_action_list_height);
+ 
+         // Single-line view height is the greater of two heights: text view
+         // height and icon height (when there's an icon).
+@@ -754,10 +757,8 @@ public class NotificationContentView extends FrameLayout implements Notification
+      *         height, the notification is clipped instead of being further shrunk.
+      */
+     private int getMinContentHeightHint() {
+-        int actionListHeight = mContext.getResources().getDimensionPixelSize(
+-                com.android.internal.R.dimen.notification_action_list_height);
+         if (mIsChildInGroup && isVisibleOrTransitioning(VISIBLE_TYPE_SINGLELINE)) {
+-            return actionListHeight;
++            return mActionListHeight;
+         }
+ 
+         // Transition between heads-up & expanded, or pinned.
+@@ -792,7 +793,7 @@ public class NotificationContentView extends FrameLayout implements Notification
+         } else if (mExpandedChild != null) {
+             hint = getViewHeight(VISIBLE_TYPE_EXPANDED);
+         } else if (mContractedChild != null) {
+-            hint = getViewHeight(VISIBLE_TYPE_CONTRACTED) + actionListHeight;
++            hint = getViewHeight(VISIBLE_TYPE_CONTRACTED) + mActionListHeight;
+         } else {
+             hint = getMinHeight();
+         }
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/notification/stack/NotificationStackSizeCalculator.kt b/packages/SystemUI/src/com/android/systemui/statusbar/notification/stack/NotificationStackSizeCalculator.kt
+index 4ed127b2c..f0711396e 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/notification/stack/NotificationStackSizeCalculator.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/notification/stack/NotificationStackSizeCalculator.kt
+@@ -385,11 +385,16 @@ constructor(
+         stack: NotificationStackScrollLayout,
+         shelfHeight: Float,
+     ): Sequence<StackHeight> = sequence {
+-        val children = stack.showableChildren().toList()
++        // Runs in every frame while a notification changes its height: a plain loop, no sequences.
++        val children = ArrayList<ExpandableView>(stack.childCount)
++        val onLockscreen = onLockscreen()
++        for (i in 0 until stack.childCount) {
++            val child = stack.getChildAt(i) as ExpandableView
++            if (child.isShowable(onLockscreen)) children.add(child)
++        }
+         var notifications = 0f
+         var notifsWithCollapsedHun = 0f
+         var previous: ExpandableView? = null
+-        val onLockscreen = onLockscreen()
+ 
+         val counter = if (limitLockScreenToOneImportant) BucketTypeCounter() else null
+ 

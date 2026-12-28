@@ -7,6 +7,13 @@
 /dev/block/platform/axi/ff170000\.mmc/by-name/misc		u:object_r:misc_block_device:s0
 /dev/block/platform/axi/ff170000\.mmc/by-name/boot_[ab]		u:object_r:boot_block_device:s0
 /dev/block/platform/axi/ff170000\.mmc/by-name/vendor_boot_[ab]	u:object_r:boot_block_device:s0
+# SD0 = ff160000.mmc: the eMMC of the KV260's production SOM (2026-12-24)
+/dev/block/platform/axi/ff160000\.mmc/by-name/super		u:object_r:super_block_device:s0
+/dev/block/platform/axi/ff160000\.mmc/by-name/metadata		u:object_r:metadata_block_device:s0
+/dev/block/platform/axi/ff160000\.mmc/by-name/userdata		u:object_r:userdata_block_device:s0
+/dev/block/platform/axi/ff160000\.mmc/by-name/misc		u:object_r:misc_block_device:s0
+/dev/block/platform/axi/ff160000\.mmc/by-name/boot_[ab]		u:object_r:boot_block_device:s0
+/dev/block/platform/axi/ff160000\.mmc/by-name/vendor_boot_[ab]	u:object_r:boot_block_device:s0
 /dev/block/zram0						u:object_r:swap_block_device:s0
 # ZCU104 M.2 SATA SSD (PS SATA ahci@fd0c0000, androidboot.boot_devices=axi/fd0c0000.ahci): same partitions
 /dev/block/platform/axi/fd0c0000\.ahci/by-name/super		u:object_r:super_block_device:s0

@@ -1,0 +1,48 @@
+Launcher3: taskbar as on the lock screen until the user is unlocked
+
+At boot the taskbar is created before SystemUI has sent its state, so it took the lock screen for hidden: its opaque
+background (white in the light theme) was on the still black screen for about a second and then slid out as a line.
+
+diff --git a/quickstep/src/com/android/launcher3/taskbar/TaskbarActivityContext.java b/quickstep/src/com/android/launcher3/taskbar/TaskbarActivityContext.java
+index a63270a..f13fbc1 100644
+--- a/quickstep/src/com/android/launcher3/taskbar/TaskbarActivityContext.java
++++ b/quickstep/src/com/android/launcher3/taskbar/TaskbarActivityContext.java
+@@ -53,6 +53,7 @@ import static com.android.quickstep.util.AnimUtils.completeRunnableListCallback;
+ import static com.android.systemui.shared.system.QuickStepContract.SYSUI_STATE_DUAL_SHADE_ENABLED;
+ import static com.android.systemui.shared.system.QuickStepContract.SYSUI_STATE_NOTIFICATION_PANEL_VISIBLE;
+ import static com.android.systemui.shared.system.QuickStepContract.SYSUI_STATE_QUICK_ACTIONS_SHOWING;
++import static com.android.systemui.shared.system.QuickStepContract.SYSUI_STATE_STATUS_BAR_KEYGUARD_SHOWING;
+ import static com.android.window.flags.Flags.enableDesktopTaskbarInFullscreenMode;
+ import static com.android.window.flags.Flags.enableShellSlideInForRunningTaskFromTaskbar;
+ import static com.android.window.flags.Flags.enableTaskbarDeskToFullscreenSwitch;
+@@ -302,6 +303,7 @@ public class TaskbarActivityContext extends BaseTaskbarContext {
+     private final boolean mIsUserSetupComplete;
+     private final boolean mIsNavBarKidsMode;
+ 
++    private boolean mUserUnlocked;
+     private boolean mIsDestroyed = false;
+ 
+     // The bounds of the taskbar items relative to TaskbarDragLayer
+@@ -732,6 +734,7 @@ public class TaskbarActivityContext extends BaseTaskbarContext {
+         }
+ 
+         // Initialize controllers after all are constructed.
++        mUserUnlocked = userUnlocked;
+         mControllers.init(sharedState, recreateAnim, mTaskbarUiState, userUnlocked);
+         // This may not be necessary and can be reverted once we move towards recreating all
+         // controllers without re-creating the window
+@@ -1408,8 +1411,13 @@ public class TaskbarActivityContext extends BaseTaskbarContext {
+         return mIsDestroyed;
+     }
+ 
+-    public void updateSysuiStateFlags(@SystemUiStateFlags long systemUiStateFlags,
++    public void updateSysuiStateFlags(@SystemUiStateFlags long newSystemUiStateFlags,
+             boolean fromInit) {
++        // At boot SystemUI has not sent its state yet: without this the taskbar showed its
++        // background on the black screen until the lock screen came up. The taskbar is created
++        // again when the user is unlocked.
++        final long systemUiStateFlags = mUserUnlocked ? newSystemUiStateFlags
++                : newSystemUiStateFlags | SYSUI_STATE_STATUS_BAR_KEYGUARD_SHOWING;
+         mControllers.navbarButtonsViewController.updateStateForSysuiFlags(systemUiStateFlags,
+                 fromInit);
+         onNotificationShadeExpandChanged(systemUiStateFlags, fromInit || isPhoneMode());

@@ -1,0 +1,70 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ganesh: split big rounded rectangles when there is no instancing
+
+FillRRectOp needs instancing, which OpenGL ES 2.0 GPUs (Mali-400) do not have. Rounded rectangles then go through
+ops whose edge shader (5 instructions for equal corners, 19-20 for unequal ones such as the first and last card of
+a Settings group) runs for every pixel, the interior included. Cut big ones along whole device pixels into three
+plain rectangles and four small corners. Measured on a ZCU104, scrolling the Settings list at 1024x768: GPU time
+per frame 10.9 -> 5.7 ms; the picture differs by at most 2 of 255 in 138 pixels.
+
+---
+diff --git a/src/gpu/ganesh/SurfaceDrawContext.cpp b/src/gpu/ganesh/SurfaceDrawContext.cpp
+index c6caae4..e51d886 100644
+--- a/src/gpu/ganesh/SurfaceDrawContext.cpp
++++ b/src/gpu/ganesh/SurfaceDrawContext.cpp
+@@ -1076,6 +1076,55 @@ void SurfaceDrawContext::drawRRect(const GrClip* origClip,
+     }
+ #endif
+ 
++    // Without instancing (GLES 2.0) FillRRectOp is not available, and the other ops run their edge
++    // shader (5 to 20 instructions) for every pixel of the interior. Cut big rounded rectangles along
++    // whole device pixels: three plain rectangles and four small corners. The parts do not overlap,
++    // so this is also right for translucent paints.
++    if (!this->caps()->drawInstancedSupport() && !fCanUseDynamicMSAA && style.isSimpleFill() &&
++        this->chooseAAType(aa) == GrAAType::kCoverage && viewMatrix.isScaleTranslate() &&
++        viewMatrix.getScaleX() > 0 && viewMatrix.getScaleY() > 0 && !rrect.isRect() &&
++        !rrect.isOval()) {
++        const SkRect& r = rrect.rect();
++        const float sx = viewMatrix.getScaleX(), sy = viewMatrix.getScaleY();
++        const float tx = viewMatrix.getTranslateX(), ty = viewMatrix.getTranslateY();
++        SkVector ul = rrect.radii(SkRRect::kUpperLeft_Corner),
++                 ur = rrect.radii(SkRRect::kUpperRight_Corner),
++                 lr = rrect.radii(SkRRect::kLowerRight_Corner),
++                 ll = rrect.radii(SkRRect::kLowerLeft_Corner);
++        const float dl = r.fLeft * sx + tx, dr = r.fRight * sx + tx;
++        const float dt = r.fTop * sy + ty, db = r.fBottom * sy + ty;
++        const float x0 = std::ceil(dl + std::max(ul.fX, ll.fX) * sx + 1),
++                    x1 = std::floor(dr - std::max(ur.fX, lr.fX) * sx - 1),
++                    y0 = std::ceil(dt + std::max(ul.fY, ur.fY) * sy + 1),
++                    y1 = std::floor(db - std::max(ll.fY, lr.fY) * sy - 1);
++        if (x1 - x0 >= 16 && y1 - y0 >= 8 && (x1 - x0) * (db - dt) >= 4096) {
++            const float lx0 = (x0 - tx) / sx, lx1 = (x1 - tx) / sx;
++            const float ly0 = (y0 - ty) / sy, ly1 = (y1 - ty) / sy;
++            const SkRect rects[3] = {{lx0, r.fTop, lx1, ly0},
++                                     {r.fLeft, ly0, r.fRight, ly1},
++                                     {lx0, ly1, lx1, r.fBottom}};
++            for (const SkRect& q : rects) {
++                this->drawRect(clip, GrPaint::Clone(paint), aa, viewMatrix, q);
++            }
++            const SkRect cr[4] = {{r.fLeft, r.fTop, lx0, ly0}, {lx1, r.fTop, r.fRight, ly0},
++                                  {lx1, ly1, r.fRight, r.fBottom}, {r.fLeft, ly1, lx0, r.fBottom}};
++            const SkVector rad[4] = {ul, ur, lr, ll};
++            for (int i = 0; i < 4; ++i) {
++                if (rad[i].fX <= 0 || rad[i].fY <= 0) {
++                    this->drawRect(clip, GrPaint::Clone(paint), aa, viewMatrix, cr[i]);
++                    continue;
++                }
++                SkVector v[4] = {{0, 0}, {0, 0}, {0, 0}, {0, 0}};
++                v[i] = rad[i];
++                SkRRect c;
++                c.setRectRadii(cr[i], v);
++                this->drawShapeUsingPathRenderer(clip, GrPaint::Clone(paint), aa, viewMatrix,
++                                                 GrStyledShape(c, style, DoSimplify::kNo));
++            }
++            return;
++        }
++    }
++
+     GrAAType aaType = this->chooseAAType(aa);
+ 
+     GrOp::Owner op;

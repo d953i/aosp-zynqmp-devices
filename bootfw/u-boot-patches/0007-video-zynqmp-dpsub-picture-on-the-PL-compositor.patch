@@ -1,0 +1,90 @@
+video: zynqmp_dpsub: the picture on the PL display compositor as well
+
+CONFIG_VIDEO_ZYNQMP_DPSUB_PLC: a panel driven by the compositor's output keeps the logo while the operating system resets the
+DisplayPort controller; its compositor driver takes the running core over (2026-12-26). The frame buffer is the same one, reserved by
+CONFIG_VIDEO_ZYNQMP_DPSUB_PL_OUTPUT (patch 0005).
+
+--- a/drivers/video/zynqmp/Kconfig
++++ b/drivers/video/zynqmp/Kconfig
+@@ -17,3 +17,18 @@ config VIDEO_ZYNQMP_DPSUB_PL_OUTPUT
+ 	  DisplayPort connector, and stays on while the operating system
+ 	  starts: the frame buffer is added to the reserved memory of its
+ 	  device tree.
++
++config VIDEO_ZYNQMP_DPSUB_PLC
++	bool "Show the picture on the PL display compositor as well"
++	depends on VIDEO_ZYNQMP_DPSUB_PL_OUTPUT
++	help
++	  For PL designs with the pl_compositor display compositor whose
++	  output drives a panel: it shows the same frame buffer. The panel
++	  then keeps the picture while the operating system starts the
++	  DisplayPort controller again. Without the compositor in the PL the
++	  access hangs the bus.
++
++config VIDEO_ZYNQMP_DPSUB_PLC_ADDR
++	hex "Address of the PL display compositor"
++	depends on VIDEO_ZYNQMP_DPSUB_PLC
++	default 0x80110000
+--- a/drivers/video/zynqmp/zynqmp_dpsub.c
++++ b/drivers/video/zynqmp/zynqmp_dpsub.c
+@@ -2122,6 +2122,48 @@ static int dp_tx_run_pl_output(struct udevice *dev)
+ 	return 0;
+ }
+ 
++#ifdef CONFIG_VIDEO_ZYNQMP_DPSUB_PLC
++/*
++ * The same picture on the PL display compositor (pl_compositor.v), whose output
++ * drives a panel directly: it goes on while the operating system resets the
++ * DisplayPort controller, until its driver commits a picture of its own.
++ */
++static void plc_start(struct udevice *dev)
++{
++	struct zynqmp_dpsub_priv *dp_sub = dev_get_priv(dev);
++	const struct video_timing *t =
++		&vidc_video_timing_modes[dp_sub->video_mode].video_timing;
++	void __iomem *plc = (void __iomem *)CONFIG_VIDEO_ZYNQMP_DPSUB_PLC_ADDR;
++	u32 hs = t->h_active + t->h_front_porch;
++	u32 vs = t->v_active + t->f0_pv_front_porch;
++	ulong fb = video_get_fb();
++	int i;
++
++	if (readl(plc) != 0x504c4301) {
++		dev_err(dev, "no compositor at %p\n", plc);
++		return;
++	}
++
++	writel(0, plc + 0x004);			/* stopped: takes the timing */
++	writel(t->h_active | t->h_total << 16, plc + 0x020);
++	writel(hs | (hs + t->h_sync_width) << 16, plc + 0x024);
++	writel(t->v_active | t->f0_pv_total << 16, plc + 0x028);
++	writel(vs | (vs + t->f0_pv_sync_width) << 16, plc + 0x02c);
++	writel(0, plc + 0x030);			/* syncs active high, R G B */
++	writel(0, plc + 0x034);			/* background black */
++	for (i = 0; i < 8; i++)
++		writel(0xff00, plc + 0x100 + i * 0x20);
++	/* layer 0: the frame buffer, R G B x in memory */
++	writel(0, plc + 0x104);
++	writel(t->h_active | t->v_active << 16, plc + 0x108);
++	writel(t->h_active * 4, plc + 0x10c);
++	writel(lower_32_bits(fb), plc + 0x110);
++	writel(upper_32_bits(fb), plc + 0x114);
++	writel(0xff03, plc + 0x100);
++	writel(5, plc + 0x004);			/* enable, commit */
++}
++#endif
++
+ static int zynqmp_dpsub_probe(struct udevice *dev)
+ {
+ 	struct video_priv *uc_priv = dev_get_uclass_priv(dev);
+@@ -2213,6 +2255,11 @@ static int zynqmp_dpsub_probe(struct udevice *dev)
+ 	if (ret)
+ 		return ret;
+ 
++#ifdef CONFIG_VIDEO_ZYNQMP_DPSUB_PLC
++	/* the pixel clock runs now */
++	plc_start(dev);
++#endif
++
+ 	return dpdma_setup(dev);
+ }
+ 

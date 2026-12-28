@@ -1,0 +1,210 @@
+video: zynqmp_dpsub: picture without a DisplayPort monitor, kept until the OS
+
+The display controller also feeds the PL (dp_video_out), e.g. an LCD. The driver gave up without a monitor.
+CONFIG_VIDEO_ZYNQMP_DPSUB_PL_OUTPUT: starts the picture with or without a monitor, from board_late_init (the console may be
+serial only), and adds the frame buffer to the reserved memory in the device tree of the operating system.
+Always: DMA descriptor in the frame buffer memory instead of U-Boot's .bss, which the kernel overwrites; at most 5 rounds of
+link training (it went on for ever with a monitor that never trains).
+
+--- a/drivers/video/zynqmp/zynqmp_dpsub.c
++++ b/drivers/video/zynqmp/zynqmp_dpsub.c
+@@ -31,38 +31,45 @@
+ #define HEIGHT				768
+ 
+ static struct dp_dma dp_dma;
+-static struct dp_dma_descriptor cur_desc __aligned(256);
++/*
++ * The DMA reads the descriptor again for every picture, also while the operating
++ * system starts: it is behind the picture in the frame buffer memory, which can be
++ * reserved, and not in U-Boot's own memory.
++ */
++#define FB_SIZE				(WIDTH * HEIGHT * 4)
++#define DESC_SIZE			256
++static struct dp_dma_descriptor *cur_desc;
+ 
+ static void dma_init_video_descriptor(struct udevice *dev)
+ {
+ 	struct zynqmp_dpsub_priv *dp_sub = dev_get_priv(dev);
+ 	struct dp_dma_frame_buffer *frame_buffer = &dp_sub->frame_buffer;
+ 
+-	cur_desc.control = DPDMA_DESC_PREAMBLE | DPDMA_DESC_IGNR_DONE |
++	cur_desc = (struct dp_dma_descriptor *)(video_get_fb() + FB_SIZE);
++	memset(cur_desc, 0, DESC_SIZE);
++	cur_desc->control = DPDMA_DESC_PREAMBLE | DPDMA_DESC_IGNR_DONE |
+ 			   DPDMA_DESC_LAST_FRAME;
+-	cur_desc.dscr_id = 0;
+-	cur_desc.xfer_size = frame_buffer->size;
+-	cur_desc.line_size_stride = ((frame_buffer->stride >> 4) <<
++	cur_desc->dscr_id = 0;
++	cur_desc->xfer_size = frame_buffer->size;
++	cur_desc->line_size_stride = ((frame_buffer->stride >> 4) <<
+ 				     DPDMA_DESCRIPTOR_LINE_SIZE_STRIDE_SHIFT) |
+ 				     (frame_buffer->line_size);
+-	cur_desc.addr_ext = (((u32)(frame_buffer->address >>
++	cur_desc->addr_ext = (((u32)(frame_buffer->address >>
+ 			     DPDMA_DESCRIPTOR_SRC_ADDR_WIDTH) <<
+ 			     DPDMA_DESCRIPTOR_ADDR_EXT_SRC_ADDR_EXT_SHIFT) |
+-			     (upper_32_bits((u64)&cur_desc)));
+-	cur_desc.next_desr = lower_32_bits((u64)&cur_desc);
+-	cur_desc.src_addr = lower_32_bits((u64)video_get_fb());
++			     (upper_32_bits((u64)cur_desc)));
++	cur_desc->next_desr = lower_32_bits((u64)cur_desc);
++	cur_desc->src_addr = lower_32_bits((u64)video_get_fb());
+ }
+ 
+ static void dma_set_descriptor_address(struct udevice *dev)
+ {
+ 	struct zynqmp_dpsub_priv *dp_sub = dev_get_priv(dev);
+ 
+-	flush_dcache_range((u64)&cur_desc,
+-			   ALIGN(((u64)&cur_desc + sizeof(cur_desc)),
+-				 CONFIG_SYS_CACHELINE_SIZE));
+-	writel(upper_32_bits((u64)&cur_desc), dp_sub->dp_dma->base_addr +
++	flush_dcache_range((u64)cur_desc, (u64)cur_desc + DESC_SIZE);
++	writel(upper_32_bits((u64)cur_desc), dp_sub->dp_dma->base_addr +
+ 	       DPDMA_CH3_DSCR_STRT_ADDRE);
+-	writel(lower_32_bits((u64)&cur_desc), dp_sub->dp_dma->base_addr +
++	writel(lower_32_bits((u64)cur_desc), dp_sub->dp_dma->base_addr +
+ 	       DPDMA_CH3_DSCR_STRT_ADDR);
+ }
+ 
+@@ -153,7 +160,8 @@
+ 	regval = phyval & ~DP_PHY_CONFIG_GT_ALL_RESET_MASK;
+ 	writel(regval, dp_sub->base_addr + DP_PHY_CONFIG);
+ 	status = wait_phy_ready(dev);
+-	if (status)
++	/* the picture for the PL does not need the DisplayPort PHY */
++	if (status && !IS_ENABLED(CONFIG_VIDEO_ZYNQMP_DPSUB_PL_OUTPUT))
+ 		return -EINVAL;
+ 
+ 	writel(DP_ENABLE, dp_sub->base_addr + DP_ENABLE);
+@@ -1954,6 +1962,7 @@
+ static int dp_tx_start_link_training(struct udevice *dev)
+ {
+ 	u32 status;
++	int attempts = 0;
+ 	struct zynqmp_dpsub_priv *dp_sub = dev_get_priv(dev);
+ 
+ 	enable_main_link(dev, 0);
+@@ -1983,9 +1992,10 @@
+ 		status = check_link_status(dev, dp_sub->link_config.lane_count);
+ 		if (status == -EINVAL)
+ 			return -EIO;
+-	} while (status != 0);
++	/* a monitor that never trains must not stop the boot */
++	} while (status != 0 && ++attempts < 5);
+ 
+-	return 0;
++	return status ? -EIO : 0;
+ }
+ 
+ static void init_run_config(struct udevice *dev)
+@@ -2088,6 +2098,30 @@
+ 	return -EINVAL;
+ }
+ 
++/*
++ * Start the picture for the PL, with a monitor if one answers. Without one the
++ * link settings are only placeholders for the calculation of the stream values.
++ */
++static int dp_tx_run_pl_output(struct udevice *dev)
++{
++	struct zynqmp_dpsub_priv *dp_sub = dev_get_priv(dev);
++	ulong fb = video_get_fb();
++
++	/* black until the video uclass has drawn the logo */
++	memset((void *)fb, 0, FB_SIZE);
++	flush_dcache_range(fb, fb + FB_SIZE);
++
++	if (is_dp_connected(dev) && !dp_tx_start_link_training(dev))
++		return 0;
++
++	dp_sub->link_config.lane_count = dp_sub->lane_count;
++	dp_sub->link_config.link_rate = dp_sub->link_rate;
++	display_gfx_frame_buffer(dev);
++	setup_video_stream(dev);
++
++	return 0;
++}
++
+ static int zynqmp_dpsub_probe(struct udevice *dev)
+ {
+ 	struct video_priv *uc_priv = dev_get_uclass_priv(dev);
+@@ -2172,7 +2206,10 @@
+ 	priv->frame_buffer.line_size = priv->frame_buffer.stride;
+ 	priv->frame_buffer.size = priv->frame_buffer.line_size * uc_priv->ysize;
+ 
+-	ret = dp_tx_run(dev);
++	if (IS_ENABLED(CONFIG_VIDEO_ZYNQMP_DPSUB_PL_OUTPUT))
++		ret = dp_tx_run_pl_output(dev);
++	else
++		ret = dp_tx_run(dev);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -2184,7 +2221,7 @@
+ 	struct video_uc_plat *plat = dev_get_uclass_plat(dev);
+ 
+ 	/* This is maximum size to allocate - it depends on BPP setting */
+-	plat->size = WIDTH * HEIGHT * 4;
++	plat->size = FB_SIZE + DESC_SIZE;
+ 	/* plat->align is not defined that's why 1MB alignment is used */
+ 
+ 	/*
+--- a/drivers/video/zynqmp/Kconfig
++++ b/drivers/video/zynqmp/Kconfig
+@@ -6,3 +6,14 @@
+ 	Enable support for Xilinx ZynqMP Display Port. Currently this file
+ 	is used as placeholder for driver. The main reason is to record
+ 	compatible string and calling power domain driver.
++
++config VIDEO_ZYNQMP_DPSUB_PL_OUTPUT
++	bool "Show the picture without a DisplayPort monitor as well"
++	depends on VIDEO_ZYNQMP_DPSUB
++	help
++	  The display controller also passes its picture to the PL
++	  (dp_video_out), which can show it on a panel of its own. With this
++	  option the picture starts at boot, with or without a monitor on the
++	  DisplayPort connector, and stays on while the operating system
++	  starts: the frame buffer is added to the reserved memory of its
++	  device tree.
+--- a/board/xilinx/zynqmp/zynqmp.c
++++ b/board/xilinx/zynqmp/zynqmp.c
+@@ -527,6 +527,15 @@
+ 	if (IS_ENABLED(CONFIG_EFI_HAVE_CAPSULE_SUPPORT))
+ 		configure_capsule_updates();
+ 
++	/* the console may be serial only: start the picture (logo) here */
++	if (IS_ENABLED(CONFIG_VIDEO_ZYNQMP_DPSUB_PL_OUTPUT)) {
++		struct udevice *video;
++
++		ret = uclass_first_device_err(UCLASS_VIDEO, &video);
++		if (ret)
++			printf("Video: no picture (%d)\n", ret);
++	}
++
+ 	multiboot = multi_boot();
+ 	if (multiboot >= 0)
+ 		env_set_hex("multiboot", multiboot);
+--- a/boot/image-fdt.c
++++ b/boot/image-fdt.c
+@@ -24,6 +24,7 @@
+ #include <asm/io.h>
+ #include <dm/ofnode.h>
+ #include <tee/optee.h>
++#include <video.h>
+ 
+ DECLARE_GLOBAL_DATA_PTR;
+ 
+@@ -667,6 +668,11 @@
+ 	if (!ft_verify_fdt(blob))
+ 		goto err;
+ 
++	/* the display controller goes on reading the picture */
++	if (IS_ENABLED(CONFIG_VIDEO_ZYNQMP_DPSUB_PL_OUTPUT) && video_is_active() &&
++	    fdt_add_fb_mem_rsv(blob))
++		printf("WARNING: frame buffer not reserved in the device tree\n");
++
+ 	if (CONFIG_IS_ENABLED(BLKMAP) && CONFIG_IS_ENABLED(EFI_LOADER)) {
+ 		fdt_ret = fdt_efi_pmem_setup(blob);
+ 		if (fdt_ret)

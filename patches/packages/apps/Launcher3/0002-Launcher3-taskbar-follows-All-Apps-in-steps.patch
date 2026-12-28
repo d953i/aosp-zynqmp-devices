@@ -1,0 +1,34 @@
+Launcher3: taskbar follows the All Apps transition in four steps
+
+Each step of the app drawer moved and recolored the taskbar's nav buttons, which draws the whole taskbar window: a second
+frame on the render thread that the launcher window uses. On a Mali-400 / Cortex-A53 a third of them were late (18 ms
+behind the launcher's frame). Four steps instead of about 20; continuous as before when the bubble bar has bubbles.
+
+diff --git a/quickstep/src/com/android/launcher3/taskbar/LauncherTaskbarUIController.java b/quickstep/src/com/android/launcher3/taskbar/LauncherTaskbarUIController.java
+index 931244b..66014a7 100644
+--- a/quickstep/src/com/android/launcher3/taskbar/LauncherTaskbarUIController.java
++++ b/quickstep/src/com/android/launcher3/taskbar/LauncherTaskbarUIController.java
+@@ -92,6 +92,9 @@ public class LauncherTaskbarUIController extends TaskbarUIController {
+     private static final Set<Integer> IN_APP_PROGRESS_INCLUDE_BACKGROUND_COLOR =
+             Set.of(ALL_APPS_PAGE_PROGRESS_INDEX);
+ 
++    /** Steps in which the taskbar follows the All Apps transition. */
++    private static final int ALL_APPS_PROGRESS_STEPS = 4;
++
+     private final AnimatedFloat mTaskbarInAppDisplayProgress = new AnimatedFloat(
+             this::onInAppDisplayProgressChanged);
+     private final MultiPropertyFactory<AnimatedFloat> mTaskbarInAppDisplayProgressMultiProp =
+@@ -568,6 +571,13 @@ public class LauncherTaskbarUIController extends TaskbarUIController {
+      *                 1 => use in-app layout
+      */
+     public void onTaskbarInAppDisplayProgressUpdate(float progress, int progressIndex) {
++        if (progressIndex == ALL_APPS_PAGE_PROGRESS_INDEX && !hasBubbles()) {
++            // While All Apps moves, only the position and the color of the nav buttons change
++            // here, but each change draws the whole taskbar window, after the launcher's frame on
++            // the same render thread. A few steps look the same.
++            progress = Math.round(progress * ALL_APPS_PROGRESS_STEPS)
++                    / (float) ALL_APPS_PROGRESS_STEPS;
++        }
+         boolean shouldUpdateNavbar = true;
+         if (progressIndex == MINUS_ONE_PAGE_PROGRESS_INDEX && mIgnoreOverlayUpdateOnHomePress) {
+             // Once we settle back on home, reset to allow updates to the navigation bar again

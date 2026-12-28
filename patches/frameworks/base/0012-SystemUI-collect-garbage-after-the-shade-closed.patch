@@ -1,0 +1,70 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] SystemUI: collect garbage after the shade closed
+
+Each opening of the shade leaves about 3 MB of garbage. After 7 (ZCU104) or 14 (KV260) openings the heap is full and ART
+collects it, mostly while the shade moves. For 200-300 ms SystemUI's threads then take page faults on the compacted heap and
+need two to three times as long: up to 8 pictures missing in a row.
+Ask for the collection half a second after the window was hidden, if there are 12 MB of new objects. If the shade opens again
+sooner, nothing changes: ART collects when it has to.
+
+28 openings each, 1.3 s between them, longest gap in pictures: ZCU104 3 -> 0, KV260 8 -> 2.
+
+---
+diff --git a/packages/SystemUI/src/com/android/systemui/scene/ui/view/SceneWindowRootView.kt b/packages/SystemUI/src/com/android/systemui/scene/ui/view/SceneWindowRootView.kt
+index a978941a1..6db1bb91f 100644
+--- a/packages/SystemUI/src/com/android/systemui/scene/ui/view/SceneWindowRootView.kt
++++ b/packages/SystemUI/src/com/android/systemui/scene/ui/view/SceneWindowRootView.kt
+@@ -22,6 +22,7 @@ import com.android.systemui.statusbar.notification.stack.ui.view.SharedNotificat
+ import com.android.systemui.statusbar.notification.stack.ui.viewbinder.SharedNotificationContainerBinderNotifier
+ import com.android.systemui.statusbar.phone.ui.TintedIconManager
+ import com.android.tunable.TunableRegistry
++import dalvik.system.VMRuntime
+ import kotlin.coroutines.CoroutineContext
+ 
+ /** A root view of the main SysUI window that supports scenes. */
+@@ -37,6 +38,24 @@ class SceneWindowRootView(context: Context, attrs: AttributeSet?) : WindowRootVi
+     /** Stores the handled state of the last valid motion event. */
+     private var wasLastValidEventHandled = false
+ 
++    /** Lowest heap use seen while hidden: what was in use after the last collection. */
++    private var heapInUse = Long.MAX_VALUE
++
++    /**
++     * Each opening of the shade leaves a few MB of garbage. When the heap is full, ART collects it
++     * in the background, but usually while the shade moves, because that is when SystemUI allocates.
++     * The UI thread then takes page faults on the compacted heap for 200 ms or more, which costs
++     * several frames in a row on a slow CPU. So ask for the collection here, while nothing moves.
++     */
++    private val collectGarbageWhileHidden = Runnable {
++        val allocated = Runtime.getRuntime().let { it.totalMemory() - it.freeMemory() }
++        heapInUse = minOf(heapInUse, allocated)
++        if (allocated - heapInUse >= COLLECT_GARBAGE_MIN_BYTES) {
++            heapInUse = Long.MAX_VALUE
++            VMRuntime.getRuntime().requestConcurrentGC()
++        }
++    }
++
+     override lateinit var composeCoroutineContext: CoroutineContext
+         private set
+ 
+@@ -76,6 +95,8 @@ class SceneWindowRootView(context: Context, attrs: AttributeSet?) : WindowRootVi
+             overlays = overlays,
+             onVisibilityChangedInternal = { isVisible ->
+                 super.setVisibility(if (isVisible) View.VISIBLE else View.INVISIBLE)
++                removeCallbacks(collectGarbageWhileHidden)
++                if (!isVisible) postDelayed(collectGarbageWhileHidden, COLLECT_GARBAGE_DELAY_MS)
+             },
+             dataSourceDelegator = sceneDataSourceDelegator,
+             sceneJankMonitorFactory = sceneJankMonitorFactory,
+@@ -187,5 +208,11 @@ class SceneWindowRootView(context: Context, attrs: AttributeSet?) : WindowRootVi
+ 
+     companion object {
+         private const val TAG = "SceneWindowRootView"
++
++        /** Time after the window was hidden until the collection. */
++        private const val COLLECT_GARBAGE_DELAY_MS = 500L
++
++        /** New objects that make a collection worth it. */
++        private const val COLLECT_GARBAGE_MIN_BYTES = 12L * 1024 * 1024
+     }
+ }

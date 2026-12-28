@@ -72,6 +72,14 @@ endif
 PRODUCT_VENDOR_PROPERTIES += \
     vendor.hwc.drm.scale_with_gpu=1
 
+# Smoother UI (2026-12-25): the main and drawing threads of the app on top and of SystemUI run as real-time threads (Android's
+# own switch, SCHED_FIFO priority 1; SurfaceFlinger and input have 2, the audio threads are not real-time), and the top app stays off
+# CPU0, which takes all interrupts and is left for the others (init.common.rc). Notification shade: longest frame of an opening 33 -> 25 ms (swipe 34 -> 28).
+# Try without: setprop sys.use_fifo_ui 0; stop; start (adb drops meanwhile: run it with setsid) and
+# echo 0-3 > /dev/cpuset/top-app/cpus
+PRODUCT_PRODUCT_PROPERTIES += sys.use_fifo_ui=1
+PRODUCT_VENDOR_PROPERTIES += ro.vendor.amd.top_app_cpus=1-3
+
 PRODUCT_VENDOR_PROPERTIES += ro.soc.manufacturer=AMD
 PRODUCT_VENDOR_PROPERTIES += ro.soc.model=XCZU7EV
 

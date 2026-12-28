@@ -80,7 +80,7 @@ fi
 # boot command already pointed fastboot at it), boot firmware in QSPI (a17_5_bootfw.sh kv260; mmc 0 is the production
 # SOM's eMMC, not a FAT partition): no BOOT.BIN, no disk choice, no SSD
 if $FB oem 'run:test x${card1_name} = xSCK-KV-G' > /dev/null 2>&1; then
-    echo "KV260: Android on the SD card (mmc 1); BOOT.BIN not written (QSPI boot firmware, a17_5_bootfw.sh kv260)"
+    echo "KV260: Android on the disk U-Boot chose (SD card, or the eMMC without a card); BOOT.BIN not written (QSPI boot firmware, a17_5_bootfw.sh kv260)"
     [ -z "$MEDIA" ] && [ $GPT = 0 ] || { echo "-m/-g/-S are for the ZCU104 (SD card or SSD), not the KV260"; exit 1; }
     BOOTFW=0
 fi

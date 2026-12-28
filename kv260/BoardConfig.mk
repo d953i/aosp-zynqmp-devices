@@ -39,4 +39,6 @@ include device/amd/common/shared/eeprom/BoardConfig.mk
 BOARD_BOOTCONFIG += androidboot.hardware=kv260
 # SD card on the carrier = SD1 (mmcblk1 on the production SOM, whose eMMC is SD0 ff160000.mmc). U-Boot also passes
 # androidboot.boot_part_uuid (the card's misc partition): init then takes its partitions only from that disk.
-BOARD_BOOTCONFIG += androidboot.boot_devices=axi/ff170000.mmc
+# Off 2026-12-24 (+ the SOM's eMMC, Android without an SD card):
+#BOARD_BOOTCONFIG += androidboot.boot_devices=axi/ff170000.mmc
+BOARD_BOOTCONFIG += androidboot.boot_devices=axi/ff170000.mmc,axi/ff160000.mmc

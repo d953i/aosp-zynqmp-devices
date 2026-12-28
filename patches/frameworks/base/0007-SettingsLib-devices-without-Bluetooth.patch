@@ -1,0 +1,41 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] SettingsLib: devices without Bluetooth
+
+Settings crashed on a board without Bluetooth (ZCU104, KV260):
+- Sound & vibration page and the volume panel: LocalMediaManager's constructor returned early without a
+  LocalBluetoothManager and left mInfoMediaManager null, registerCallback() then used it. InfoMediaManager takes a null
+  LocalBluetoothManager, so create it always.
+- Connected devices page: isAudioSharingSupported() used the default BluetoothAdapter, which is null: not supported.
+
+---
+diff --git a/packages/SettingsLib/src/com/android/settingslib/bluetooth/BluetoothUtils.java b/packages/SettingsLib/src/com/android/settingslib/bluetooth/BluetoothUtils.java
+index bb473f999..6ebeba4bc 100644
+--- a/packages/SettingsLib/src/com/android/settingslib/bluetooth/BluetoothUtils.java
++++ b/packages/SettingsLib/src/com/android/settingslib/bluetooth/BluetoothUtils.java
+@@ -808,6 +808,10 @@ public class BluetoothUtils {
+     /** Returns if the device has le audio sharing capability */
+     private static boolean isAudioSharingSupported() {
+         BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
++        if (adapter == null) {
++            // No Bluetooth on this device.
++            return false;
++        }
+         try {
+             // b/381777424 The APIs have to return ERROR_BLUETOOTH_NOT_ENABLED when BT off based on
+             // CDD definition.
+diff --git a/packages/SettingsLib/src/com/android/settingslib/media/LocalMediaManager.java b/packages/SettingsLib/src/com/android/settingslib/media/LocalMediaManager.java
+index 6bf2a2999..1fcca6be1 100644
+--- a/packages/SettingsLib/src/com/android/settingslib/media/LocalMediaManager.java
++++ b/packages/SettingsLib/src/com/android/settingslib/media/LocalMediaManager.java
+@@ -149,8 +149,9 @@ public class LocalMediaManager implements BluetoothCallback {
+         mAudioManager = context.getSystemService(AudioManager.class);
+         mBluetoothAdapter = BluetoothAdapter.getDefaultAdapter();
+         if (mLocalBluetoothManager == null) {
+-            Log.e(TAG, "Bluetooth is not supported on this device");
+-            return;
++            // No early return: InfoMediaManager works without Bluetooth, and registerCallback()
++            // and the other methods need it.
++            Log.w(TAG, "Bluetooth is not supported on this device");
+         }
+ 
+         mInfoMediaManager =

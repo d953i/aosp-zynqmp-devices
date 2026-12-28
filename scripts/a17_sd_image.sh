@@ -149,6 +149,8 @@ EOF
 
 # writers + README (Windows files with CRLF)
 cp -f $SRC/sdcard/a17_sd_write.sh $PKG/; chmod +x $PKG/a17_sd_write.sh
+# KV260: the same image onto the production SOM's eMMC, run on the board (2026-12-24)
+case $PRODUCT in kv260*) cp -f $SRC/sdcard/a17_emmc_write.sh $PKG/; chmod +x $PKG/a17_emmc_write.sh ;; esac
 for f in write_sd_windows.cmd a17_sd_write.ps1; do sed 's/\r$//; s/$/\r/' $SRC/sdcard/$f > $PKG/$f; done
 info() { sed -n "s/^$1=//p" $IMG/BUILD_INFO; }
 case $PRODUCT in

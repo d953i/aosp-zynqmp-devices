@@ -28,6 +28,9 @@ PRODUCT_PACKAGES_DEBUG += \
     bootctl \
     update_engine_client
 
+# OTA packages (m otapackage, a17_8_ota.sh): without a recovery the build leaves the rule out unless this is set (2026-12-26)
+PRODUCT_BUILD_GENERIC_OTA_PACKAGE := true
+
 # fstab: first stage mount from the vendor ramdisk (boot v4 vendor_boot) + /vendor/etc for the rest. dragonboard puts
 # it in the generic ramdisk, but its vendor ramdisk always has kernel modules; ours (drivers built in) would be empty,
 # and the build fails on an empty vendor_ramdisk (fileslist: lstat vendor_ramdisk).
@@ -67,6 +70,10 @@ PRODUCT_VENDOR_PROPERTIES += \
 # ~3000 lines per session on 2026-12-11. Warnings and errors only (log_tag_prop, vendor_init may set it).
 PRODUCT_VENDOR_PROPERTIES += \
     log.tag.InputDispatcher=W
+
+# A touch wakes the screen, on every touch screen (LCD panel, USB touch monitor; frameworks/native patch 0002, 2026-12-28)
+PRODUCT_SYSTEM_PROPERTIES += \
+    ro.input.touch_wakes_screen=true
 
 # Persistent logging on eng/userdebug (2026-12-17, to keep the logs of a freeze or a soft restart): logcatd writes
 # all buffers, kernel included, to /data/misc/logd/logcat* (2 MB per file, 256 files), as "logpersist.start" does.

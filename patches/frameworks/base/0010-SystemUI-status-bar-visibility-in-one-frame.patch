@@ -1,0 +1,47 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] SystemUI: hide and show the status bar's clock and icons in one frame
+
+ModelDrivenVisibility changed the alpha first and stopped placing the content one frame later, also without an animation, and
+doNotPlace() gave a new modifier on each composition. So the status bar was drawn twice each time the shade opened or
+closed, and each time it could wait for the render thread, which is busy with the shade (up to 23 ms). Apply the visibility
+at once when it is not animated, and use one instance of the modifier.
+
+ZCU104: 2 -> 1 status bar frames per movement of the shade.
+
+---
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/pipeline/shared/ui/composable/ModelDrivenVisibility.kt b/packages/SystemUI/src/com/android/systemui/statusbar/pipeline/shared/ui/composable/ModelDrivenVisibility.kt
+index a270c4d81..a6082070f 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/pipeline/shared/ui/composable/ModelDrivenVisibility.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/pipeline/shared/ui/composable/ModelDrivenVisibility.kt
+@@ -29,6 +29,9 @@ import com.android.compose.modifiers.thenIf
+ import com.android.compose.ui.graphics.doNotPlace
+ import com.android.systemui.statusbar.pipeline.shared.ui.model.VisibilityModel
+ 
++// One instance: a new one on each composition would measure and draw the status bar again.
++private val DoNotPlace = Modifier.doNotPlace()
++
+ /**
+  * Controls the visibility of its [content] based on the provided [visibilityModel].
+  *
+@@ -48,12 +51,18 @@ fun ModelDrivenVisibility(
+         }
+ 
+     val isTransitionComplete = transition.currentState == transition.targetState
+-    val shouldDoNotPlace = isTransitionComplete && transition.targetState.visibility != View.VISIBLE
++    // Without an animation the new visibility applies at once: waiting for the transition would draw
++    // the status bar a second time in the next frame, while the shade opens or closes.
++    val isVisible = visibilityModel.visibility == View.VISIBLE
++    val shouldAnimate = visibilityModel.shouldAnimateChange
++    val shouldDoNotPlace = !isVisible && (isTransitionComplete || !shouldAnimate)
+     Box(
+         modifier =
+             modifier
+-                .graphicsLayer { this.alpha = alpha.value }
+-                .thenIf(shouldDoNotPlace) { Modifier.doNotPlace() }
++                .graphicsLayer {
++                    this.alpha = if (shouldAnimate) alpha.value else if (isVisible) 1f else 0f
++                }
++                .thenIf(shouldDoNotPlace) { DoNotPlace }
+     ) {
+         content()
+     }

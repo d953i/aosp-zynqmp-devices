@@ -1,0 +1,69 @@
+video: logo in the middle of the display
+
+CONFIG_VIDEO_LOGO_CENTER: the built-in logo (drivers/video/u_boot_logo.bmp, 24 bit) in the middle, around it the colour of its
+bottom left pixel.
+
+--- a/drivers/video/video-uclass.c
++++ b/drivers/video/video-uclass.c
+@@ -6,6 +6,7 @@
+ #define LOG_CATEGORY UCLASS_VIDEO
+ 
+ #include <bloblist.h>
++#include <bmp_layout.h>
+ #include <console.h>
+ #include <cpu_func.h>
+ #include <cyclic.h>
+@@ -14,11 +15,13 @@
+ #include <malloc.h>
+ #include <mapmem.h>
+ #include <spl.h>
++#include <splash.h>
+ #include <stdio_dev.h>
+ #include <video.h>
+ #include <video_console.h>
+ #include <asm/cache.h>
+ #include <asm/global_data.h>
++#include <asm/unaligned.h>
+ #include <dm/lists.h>
+ #include <dm/device_compat.h>
+ #include <dm/device-internal.h>
+@@ -597,6 +600,21 @@
+ 	u8 *data = SPLASH_START(u_boot_logo);
+ 	int ret;
+ 
++	if (IS_ENABLED(CONFIG_VIDEO_LOGO_CENTER)) {
++		struct video_priv *priv = dev_get_uclass_priv(dev);
++		struct bmp_image *bmp = (struct bmp_image *)data;
++
++		if (priv->format == VIDEO_RGBA8888 && priv->bpix == VIDEO_BPP32 &&
++		    get_unaligned_le16(&bmp->header.bit_count) == 24) {
++			u8 *p = data + get_unaligned_le32(&bmp->header.data_offset);
++
++			priv->colour_bg = 0xff000000 | p[0] << 16 | p[1] << 8 | p[2];
++			video_fill(dev, priv->colour_bg);
++		}
++		return video_bmp_display(dev, map_to_sysmem(data), BMP_ALIGN_CENTER,
++					 BMP_ALIGN_CENTER, true);
++	}
++
+ 	ret = video_bmp_display(dev, map_to_sysmem(data), -4, 4, true);
+ 
+ 	return 0;
+--- a/drivers/video/Kconfig
++++ b/drivers/video/Kconfig
+@@ -61,6 +61,15 @@
+ 	  tools/logos/u-boot_logo.bmp and looks best when the display has a
+ 	  black background.
+ 
++config VIDEO_LOGO_CENTER
++	bool "Show the logo in the middle of the display"
++	depends on VIDEO_LOGO && !SPLASH_SCREEN
++	select BMP_24BPP
++	help
++	  Shows the logo in the middle instead of the top right. With a 24-bit
++	  logo on a 32-bit RGBA display the rest of the display gets the colour
++	  of the logo's bottom left pixel.
++
+ config BACKLIGHT
+ 	bool "Enable panel backlight uclass support"
+ 	default y

@@ -1,0 +1,111 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] Settings: pages without Bluetooth
+
+Pages that crashed on a board without Bluetooth (ZCU104, KV260), where LocalBluetoothManager and BluetoothAdapter are null:
+- Sound & vibration: MediaOutputPreferenceController showed its preference although it is not available and used the
+  missing profile manager in the media device callbacks. Keep it hidden and ignore the callbacks.
+- Accessibility: the constructors of the hearing aid preference controller and HearingAidHelper crashed, the
+  controller was then missing in AccessibilitySettings.onAttach(). Accept null, the preference is hidden.
+- Connected devices: SavedBluetoothDeviceUpdater asked the missing adapter if it is enabled.
+Goes with frameworks/base 0007 (SettingsLib).
+
+---
+diff --git a/src/com/android/settings/accessibility/AccessibilityHearingAidPreferenceController.java b/src/com/android/settings/accessibility/AccessibilityHearingAidPreferenceController.java
+index 52560c9..3a55874 100644
+--- a/src/com/android/settings/accessibility/AccessibilityHearingAidPreferenceController.java
++++ b/src/com/android/settings/accessibility/AccessibilityHearingAidPreferenceController.java
+@@ -72,7 +72,9 @@ public class AccessibilityHearingAidPreferenceController extends BasePreferenceC
+         super(context, preferenceKey);
+         mLocalBluetoothManager = com.android.settings.bluetooth.Utils.getLocalBluetoothManager(
+                 context);
+-        mProfileManager = mLocalBluetoothManager.getProfileManager();
++        // Null on a device without Bluetooth: the preference is then unsupported and hidden.
++        mProfileManager = mLocalBluetoothManager != null
++                ? mLocalBluetoothManager.getProfileManager() : null;
+         mHelper = new HearingAidHelper(context);
+     }
+ 
+@@ -84,11 +86,15 @@ public class AccessibilityHearingAidPreferenceController extends BasePreferenceC
+ 
+     @Override
+     public int getAvailabilityStatus() {
+-        return mHelper.isHearingAidSupported() ? AVAILABLE : UNSUPPORTED_ON_DEVICE;
++        return mLocalBluetoothManager != null && mHelper.isHearingAidSupported()
++                ? AVAILABLE : UNSUPPORTED_ON_DEVICE;
+     }
+ 
+     @Override
+     public void onStart() {
++        if (mLocalBluetoothManager == null) {
++            return;
++        }
+         IntentFilter filter = new IntentFilter();
+         filter.addAction(BluetoothHearingAid.ACTION_CONNECTION_STATE_CHANGED);
+         filter.addAction(BluetoothHapClient.ACTION_HAP_CONNECTION_STATE_CHANGED);
+@@ -106,6 +112,9 @@ public class AccessibilityHearingAidPreferenceController extends BasePreferenceC
+ 
+     @Override
+     public void onStop() {
++        if (mLocalBluetoothManager == null) {
++            return;
++        }
+         mContext.unregisterReceiver(mHearingAidChangedReceiver);
+         mLocalBluetoothManager.getEventManager().unregisterCallback(this);
+         mProfileManager.removeServiceListener(this);
+diff --git a/src/com/android/settings/accessibility/HearingAidHelper.java b/src/com/android/settings/accessibility/HearingAidHelper.java
+index a2c6925..fa36334 100644
+--- a/src/com/android/settings/accessibility/HearingAidHelper.java
++++ b/src/com/android/settings/accessibility/HearingAidHelper.java
+@@ -51,8 +51,11 @@ public class HearingAidHelper {
+     public HearingAidHelper(Context context) {
+         final LocalBluetoothManager localBluetoothManager =
+                 com.android.settings.bluetooth.Utils.getLocalBluetoothManager(context);
+-        mProfileManager = localBluetoothManager.getProfileManager();
+-        mCachedDeviceManager = localBluetoothManager.getCachedDeviceManager();
++        // Null on a device without Bluetooth, mBluetoothAdapter is null too then.
++        mProfileManager = localBluetoothManager != null
++                ? localBluetoothManager.getProfileManager() : null;
++        mCachedDeviceManager = localBluetoothManager != null
++                ? localBluetoothManager.getCachedDeviceManager() : null;
+         mBluetoothAdapter = BluetoothAdapter.getDefaultAdapter();
+     }
+ 
+diff --git a/src/com/android/settings/bluetooth/SavedBluetoothDeviceUpdater.java b/src/com/android/settings/bluetooth/SavedBluetoothDeviceUpdater.java
+index e7b12ac..2fbbfc8 100644
+--- a/src/com/android/settings/bluetooth/SavedBluetoothDeviceUpdater.java
++++ b/src/com/android/settings/bluetooth/SavedBluetoothDeviceUpdater.java
+@@ -59,7 +59,7 @@ public class SavedBluetoothDeviceUpdater extends BluetoothDeviceUpdater
+ 
+     @Override
+     public void forceUpdate() {
+-        if (mBluetoothAdapter.isEnabled()) {
++        if (mBluetoothAdapter != null && mBluetoothAdapter.isEnabled()) {
+             final CachedBluetoothDeviceManager cachedManager =
+                     mLocalManager.getCachedDeviceManager();
+             final Set<BluetoothDevice> bluetoothDevices = new LinkedHashSet<>();
+diff --git a/src/com/android/settings/sound/MediaOutputPreferenceController.java b/src/com/android/settings/sound/MediaOutputPreferenceController.java
+index d89d63a..ee466aa 100644
+--- a/src/com/android/settings/sound/MediaOutputPreferenceController.java
++++ b/src/com/android/settings/sound/MediaOutputPreferenceController.java
+@@ -151,7 +151,8 @@ public class MediaOutputPreferenceController extends AudioSwitchPreferenceContro
+             return;
+         }
+ 
+-        mPreference.setVisible(!Utils.isAudioModeOngoingCall(mContext));
++        // Not available without Bluetooth: stays hidden.
++        mPreference.setVisible(isAvailable() && !Utils.isAudioModeOngoingCall(mContext));
+     }
+ 
+     @Override
+@@ -171,6 +172,11 @@ public class MediaOutputPreferenceController extends AudioSwitchPreferenceContro
+             return;
+         }
+ 
++        if (mProfileManager == null) {
++            // No Bluetooth on this device. LocalMediaManager's callbacks still come here.
++            return;
++        }
++
+         mMediaController = MediaOutputUtils.getActiveLocalMediaController(mMediaSessionManager);
+ 
+         mPreference.setEnabled(true);

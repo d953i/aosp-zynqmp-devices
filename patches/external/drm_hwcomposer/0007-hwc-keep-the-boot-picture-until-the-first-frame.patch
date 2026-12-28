@@ -1,0 +1,118 @@
+hwc: keep the boot loader's picture until the first frame
+
+SurfaceFlinger switches the display on when it starts, and the composer then set the mode with an empty (black) buffer:
+about 1.5 s of black between the boot loader's logo, which the kernel keeps on until the first mode is set, and the boot
+animation. vendor.hwc.drm.keep_boot_picture=1 (primary display): the mode set and the power on wait for the first frame
+with layers and are part of its commit. Until then VSYNC comes from the timer.   2026-12-24
+
+diff --git a/hwc/HwcDisplay.cpp b/hwc/HwcDisplay.cpp
+--- a/hwc/HwcDisplay.cpp
++++ b/hwc/HwcDisplay.cpp
+@@ -133,6 +133,8 @@ HwcDisplay::HwcDisplay(DisplayHandle han
+   display_mode_reporter_ = DisplayHotplugConnectModeDetectedAtomReporter::
+       Create();
+   config_result_reporter_ = DisplayConfigurationResultReporter::Create();
++  keep_boot_picture_ = !is_virtual && handle == kPrimaryDisplay &&
++                       Properties::KeepBootPicture();
+ }
+ 
+ void HwcDisplay::SetColorTransformMatrix(
+@@ -299,6 +301,17 @@ HwcDisplay::ConfigError HwcDisplay::SetC
+     return ConfigError::kNone;
+   }
+ 
++  if (keep_boot_picture_) {
++    // Set by the commit of the first frame.
++    SetOutputType(new_config->output_type);
++    active_config_id_ = config;
++    staged_mode_config_id_ = config;
++    staged_mode_change_time_ = 0;
++    vsync_worker_->SetVsyncPeriodNs(new_config->mode.GetVSyncPeriodNs());
++    hwc_->LogRefreshRateChanges();
++    return ConfigError::kNone;
++  }
++
+   ALOGV("Create modeset commit.");
+ 
+   // TODO(b/533481169) - updating the state via SetOutputType should happen
+@@ -747,6 +760,12 @@ HwcDisplay::Error HwcDisplay::SetPowerMo
+     }
+   }
+ 
++  if (keep_boot_picture_) {
++    // Switched on by the commit of the first frame; before it there is nothing of ours to switch off.
++    ALOGI("Boot picture kept until the first frame (power %s)", enabled ? "on" : "off");
++    return HwcDisplay::Error::kNone;
++  }
++
+   // Set the display active state.
+   AtomicCommitArgs a_args{};
+   a_args.blocking = true;
+@@ -1457,6 +1476,16 @@ std::optional<AtomicCommitArgs> HwcDispl
+     a_args.seamless = true;
+   }
+ 
++  if (keep_boot_picture_) {
++    const auto *config = GetLastRequestedConfig();
++    if (config == nullptr) {
++      return std::nullopt;
++    }
++    a_args.display_mode = config->mode;
++    a_args.power_mode = PowerMode::kOn;
++    a_args.seamless = false;
++  }
++
+   auto hdcp_state = hdcpcon_ ? hdcpcon_->GetHdcpState()
+                              : HdcpController::HdcpState::kUndesired;
+   if (hdcp_state == HdcpController::HdcpState::kDesired) {
+@@ -1655,6 +1684,11 @@ CommitStatus HwcDisplay::CommitStagedCom
+     return status_or_result.GetStatus();
+   }
+ 
++  if (keep_boot_picture_) {
++    ALOGI("First frame, the boot picture ends");
++    keep_boot_picture_ = false;
++  }
++
+   out_present_fence = result->present_fence;
+   ApplyCommitChanges(*a_args, result.value());
+   return CommitStatus::Success();
+diff --git a/hwc/HwcDisplay.h b/hwc/HwcDisplay.h
+--- a/hwc/HwcDisplay.h
++++ b/hwc/HwcDisplay.h
+@@ -432,6 +432,9 @@ class HwcDisplay : public ICompositorDis
+ 
+   int64_t staged_mode_change_time_{};
+   std::optional<ConfigId> staged_mode_config_id_{};
++  /* The boot loader's picture is still shown (vendor.hwc.drm.keep_boot_picture): mode and power on wait for the
++   * first frame, CreateFrameUpdateCommit() */
++  bool keep_boot_picture_ = false;
+ 
+   std::shared_ptr<DrmDisplayPipeline> pipeline_;
+ 
+diff --git a/utils/properties.cpp b/utils/properties.cpp
+--- a/utils/properties.cpp
++++ b/utils/properties.cpp
+@@ -179,6 +179,10 @@ auto Properties::PreferredMode() -> std:
+   return {buf};
+ }
+ 
++auto Properties::KeepBootPicture() -> bool {
++  return (property_get_bool("vendor.hwc.drm.keep_boot_picture", 0) != 0);
++}
++
+ auto Properties::UseOverlayPlanes() -> bool {
+   return (property_get_bool("ro.vendor.hwc.use_overlay_planes", 1) != 0);
+ }
+diff --git a/utils/properties.h b/utils/properties.h
+--- a/utils/properties.h
++++ b/utils/properties.h
+@@ -32,6 +32,8 @@ class Properties {
+   static auto InternalDisplayNames() -> std::string;
+   /* vendor.hwc.drm.preferred_mode: "WxH" or "WxH@Hz", the boot mode instead of the KMS preferred one */
+   static auto PreferredMode() -> std::string;
++  /* vendor.hwc.drm.keep_boot_picture: the display is switched on by the first frame, not before it */
++  static auto KeepBootPicture() -> bool;
+   static auto UseOverlayPlanes() -> bool;
+   static auto ScaleWithGpu() -> bool;
+   static auto EnableVirtualDisplay() -> bool;

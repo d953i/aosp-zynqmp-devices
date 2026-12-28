@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright (C) 2026 Dmitriy Ivashin
+     SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="1227" android:viewportHeight="1227">
+    <group android:translateX="101.5" android:translateY="101.5">
+        <path
+            android:pathData="M-102,-102h1228v1228h-1228z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="linear" android:startX="103" android:startY="103" android:endX="921" android:endY="921"
+                    android:startColor="#232D37" android:endColor="#141A21" />
+            </aapt:attr>
+        </path>
+    </group>
+</vector>

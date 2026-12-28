@@ -1,0 +1,463 @@
+drm: xlnx: zynqmp_dp, dma: xilinx_dpdma: keep the boot loader's picture until the first mode is set
+
+U-Boot can leave a picture (logo) on the display controller, in reserved memory. The drivers stopped its DMA channel and
+reset the controller when they loaded, about 2 s after the kernel start; without a console on the display the screen then
+stayed dark until SurfaceFlinger set its first mode (5 s and more).
+- xilinx_dpdma: a channel that runs from memory the kernel does not use is left running.
+- zynqmp_dp: with a live video input, the reset and the initialization wait for the first mode set (bridge mode_set); the
+  pixel clock and the power domain are held until then. A sound that plays already gets its registers back after the reset.
+Without a running picture nothing changes.   2026-12-24
+
+diff --git a/drivers/dma/xilinx/xilinx_dpdma.c b/drivers/dma/xilinx/xilinx_dpdma.c
+--- a/drivers/dma/xilinx/xilinx_dpdma.c
++++ b/drivers/dma/xilinx/xilinx_dpdma.c
+@@ -16,6 +16,7 @@
+ #include <linux/dmaengine.h>
+ #include <linux/dmapool.h>
+ #include <linux/interrupt.h>
++#include <linux/ioport.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/of_dma.h>
+@@ -257,6 +258,7 @@ struct xilinx_dpdma_chan {
+  * @axi_clk: axi clock
+  * @chan: DPDMA channels
+  * @ext_addr: flag for 64 bit system (48 bit addressing)
++ * @boot_channels: channels left running with a picture of the boot loader
+  */
+ struct xilinx_dpdma_device {
+ 	struct dma_device common;
+@@ -268,6 +270,8 @@ struct xilinx_dpdma_device {
+ 	struct xilinx_dpdma_chan *chan[XILINX_DPDMA_NUM_CHAN];
+ 
+ 	bool ext_addr;
++
++	unsigned long boot_channels;
+ };
+ 
+ /* -----------------------------------------------------------------------------
+@@ -1663,7 +1667,8 @@ static int xilinx_dpdma_chan_init(struct
+ 	chan->id = chan_id;
+ 	chan->reg = xdev->reg + XILINX_DPDMA_CH_BASE
+ 		  + XILINX_DPDMA_CH_OFFSET * chan->id;
+-	chan->running = false;
++	/* a boot picture is stopped like any other transfer: terminate, synchronize */
++	chan->running = xdev->boot_channels & BIT(chan_id);
+ 	chan->xdev = xdev;
+ 
+ 	spin_lock_init(&chan->lock);
+@@ -1703,6 +1708,31 @@ static struct dma_chan *of_dma_xilinx_xl
+ 	return dma_get_slave_channel(&xdev->chan[chan_id]->vchan.chan);
+ }
+ 
++/*
++ * A picture of the boot loader (logo): the channel runs, and its descriptor and
++ * pixels are in memory that the kernel does not use (reserved, no-map). It goes
++ * on until the display driver terminates the channel. Any other channel left
++ * running reads memory that is no longer its own and is stopped.
++ */
++static bool dpdma_boot_picture(void __iomem *reg)
++{
++	u64 desc, data;
++
++	if (!(dpdma_read(reg, XILINX_DPDMA_CH_CNTL) & XILINX_DPDMA_CH_CNTL_ENABLE))
++		return false;
++
++	desc = (u64)FIELD_GET(XILINX_DPDMA_CH_DESC_START_ADDRE_MASK,
++			      dpdma_read(reg, XILINX_DPDMA_CH_DESC_START_ADDRE)) << 32 |
++	       dpdma_read(reg, XILINX_DPDMA_CH_DESC_START_ADDR);
++	data = (u64)FIELD_GET(XILINX_DPDMA_CH_DESC_START_ADDRE_MASK,
++			      dpdma_read(reg, XILINX_DPDMA_CH_PYLD_CUR_ADDRE)) << 32 |
++	       dpdma_read(reg, XILINX_DPDMA_CH_PYLD_CUR_ADDR);
++
++	return desc && data &&
++	       region_intersects(desc, 1, IORESOURCE_SYSTEM_RAM, IORES_DESC_NONE) == REGION_DISJOINT &&
++	       region_intersects(data, 1, IORESOURCE_SYSTEM_RAM, IORES_DESC_NONE) == REGION_DISJOINT;
++}
++
+ static void dpdma_hw_init(struct xilinx_dpdma_device *xdev)
+ {
+ 	unsigned int i;
+@@ -1715,6 +1745,11 @@ static void dpdma_hw_init(struct xilinx_
+ 	for (i = 0; i < ARRAY_SIZE(xdev->chan); i++) {
+ 		reg = xdev->reg + XILINX_DPDMA_CH_BASE
+ 				+ XILINX_DPDMA_CH_OFFSET * i;
++		if (dpdma_boot_picture(reg)) {
++			xdev->boot_channels |= BIT(i);
++			dev_info(xdev->dev, "chan%u: boot picture kept\n", i);
++			continue;
++		}
+ 		dpdma_clr(reg, XILINX_DPDMA_CH_CNTL, XILINX_DPDMA_CH_CNTL_ENABLE);
+ 	}
+ 
+diff --git a/drivers/gpu/drm/xlnx/zynqmp_dp_audio.c b/drivers/gpu/drm/xlnx/zynqmp_dp_audio.c
+--- a/drivers/gpu/drm/xlnx/zynqmp_dp_audio.c
++++ b/drivers/gpu/drm/xlnx/zynqmp_dp_audio.c
+@@ -97,6 +97,58 @@ static void zynqmp_dp_audio_write(struct
+ 	writel(val, audio->base + reg);
+ }
+ 
++static void zynqmp_dp_audio_hw_setup(struct zynqmp_dpsub *dpsub)
++{
++	struct zynqmp_dpsub_audio *audio = dpsub->audio;
++	struct snd_aes_iec958 iec = { 0 };
++
++	lockdep_assert_held(&audio->enable_lock);
++
++	zynqmp_dp_audio_write(audio, ZYNQMP_DISP_AUD_MIXER_VOLUME,
++			      audio->volumes[0] | (audio->volumes[1] << 16));
++
++	/* Clear the audio soft reset register as it's an non-reset flop. */
++	zynqmp_dp_audio_write(audio, ZYNQMP_DISP_AUD_SOFT_RESET, 0);
++
++	/* Only 2 channel audio is supported now */
++	zynqmp_dp_audio_set_channels(dpsub->dp, 2);
++
++	zynqmp_dp_audio_write_n_m(dpsub->dp);
++
++	/* Channel status */
++
++	if (audio->current_rate == 48000)
++		iec.status[3] = IEC958_AES3_CON_FS_48000;
++	else
++		iec.status[3] = IEC958_AES3_CON_FS_44100;
++
++	for (unsigned int i = 0; i < AES_IEC958_STATUS_SIZE / 4; ++i) {
++		u32 v;
++
++		v = (iec.status[(i * 4) + 0] << 0) |
++		    (iec.status[(i * 4) + 1] << 8) |
++		    (iec.status[(i * 4) + 2] << 16) |
++		    (iec.status[(i * 4) + 3] << 24);
++
++		zynqmp_dp_audio_write(audio, ZYNQMP_DISP_AUD_CH_STATUS(i), v);
++	}
++
++	zynqmp_dp_audio_enable(dpsub->dp);
++}
++
++/* The registers of a playing stream again, after a reset of the controller. */
++void zynqmp_audio_restore(struct zynqmp_dpsub *dpsub)
++{
++	struct zynqmp_dpsub_audio *audio = dpsub->audio;
++
++	if (!audio)
++		return;
++
++	guard(mutex)(&audio->enable_lock);
++	if (audio->enabled_streams)
++		zynqmp_dp_audio_hw_setup(dpsub);
++}
++
+ static int dp_dai_hw_params(struct snd_pcm_substream *substream,
+ 			    struct snd_pcm_hw_params *params,
+ 			    struct snd_soc_dai *socdai)
+@@ -107,7 +159,6 @@ static int dp_dai_hw_params(struct snd_p
+ 	struct zynqmp_dpsub_audio *audio = dpsub->audio;
+ 	int ret;
+ 	u32 sample_rate;
+-	struct snd_aes_iec958 iec = { 0 };
+ 	unsigned long rate;
+ 
+ 	sample_rate = params_rate(params);
+@@ -154,36 +205,7 @@ static int dp_dai_hw_params(struct snd_p
+ 
+ 	pm_runtime_get_sync(dpsub->dev);
+ 
+-	zynqmp_dp_audio_write(audio, ZYNQMP_DISP_AUD_MIXER_VOLUME,
+-			      audio->volumes[0] | (audio->volumes[1] << 16));
+-
+-	/* Clear the audio soft reset register as it's an non-reset flop. */
+-	zynqmp_dp_audio_write(audio, ZYNQMP_DISP_AUD_SOFT_RESET, 0);
+-
+-	/* Only 2 channel audio is supported now */
+-	zynqmp_dp_audio_set_channels(dpsub->dp, 2);
+-
+-	zynqmp_dp_audio_write_n_m(dpsub->dp);
+-
+-	/* Channel status */
+-
+-	if (sample_rate == 48000)
+-		iec.status[3] = IEC958_AES3_CON_FS_48000;
+-	else
+-		iec.status[3] = IEC958_AES3_CON_FS_44100;
+-
+-	for (unsigned int i = 0; i < AES_IEC958_STATUS_SIZE / 4; ++i) {
+-		u32 v;
+-
+-		v = (iec.status[(i * 4) + 0] << 0) |
+-		    (iec.status[(i * 4) + 1] << 8) |
+-		    (iec.status[(i * 4) + 2] << 16) |
+-		    (iec.status[(i * 4) + 3] << 24);
+-
+-		zynqmp_dp_audio_write(audio, ZYNQMP_DISP_AUD_CH_STATUS(i), v);
+-	}
+-
+-	zynqmp_dp_audio_enable(dpsub->dp);
++	zynqmp_dp_audio_hw_setup(dpsub);
+ 
+ 	audio->enabled_streams++;
+ 
+diff --git a/drivers/gpu/drm/xlnx/zynqmp_dp.c b/drivers/gpu/drm/xlnx/zynqmp_dp.c
+--- a/drivers/gpu/drm/xlnx/zynqmp_dp.c
++++ b/drivers/gpu/drm/xlnx/zynqmp_dp.c
+@@ -23,6 +23,7 @@
+ #include <linux/debugfs.h>
+ #include <linux/delay.h>
+ #include <linux/device.h>
++#include <linux/dmaengine.h>
+ #include <linux/io.h>
+ #include <linux/media-bus-format.h>
+ #include <linux/module.h>
+@@ -376,6 +377,8 @@ struct zynqmp_dp_train_set_priv {
+  * @mode: current mode between IP core and sink device
+  * @train_set: set of training data
+  * @debugfs_train_set: Debugfs private data for @train_set
++ * @boot_picture: a picture of the boot loader is still shown, see zynqmp_dp_boot_picture_end()
++ * @boot_clk: pixel clock of the boot picture
+  *
+  * @lock covers the link configuration in this struct and the device's
+  * registers. It does not cover @aux or @ignore_aux_errors. It is not strictly
+@@ -406,6 +409,8 @@ struct zynqmp_dp {
+ 	bool edid_missing;
+ 	bool edid_replug;
+ 	bool edid_fail;
++	bool boot_picture;
++	struct clk *boot_clk;
+ 
+ 	struct zynqmp_dp_train_set_priv debugfs_train_set[ZYNQMP_DP_MAX_LANES];
+ 	struct zynqmp_dp_mode mode;
+@@ -1150,7 +1155,7 @@ fake_response:
+  *
+  * Return: 0 on success, error value otherwise
+  */
+-static int zynqmp_dp_aux_init(struct zynqmp_dp *dp)
++static int zynqmp_dp_aux_hw_init(struct zynqmp_dp *dp)
+ {
+ 	unsigned long rate;
+ 	unsigned int w;
+@@ -1176,6 +1181,17 @@ static int zynqmp_dp_aux_init(struct zyn
+ 	zynqmp_dp_write(dp, ZYNQMP_DP_INT_EN, ZYNQMP_DP_INT_REPLY_RECEIVED |
+ 					      ZYNQMP_DP_INT_REPLY_TIMEOUT);
+ 
++	return 0;
++}
++
++static int zynqmp_dp_aux_init(struct zynqmp_dp *dp)
++{
++	int ret;
++
++	ret = zynqmp_dp_aux_hw_init(dp);
++	if (ret)
++		return ret;
++
+ 	dp->aux.name = "ZynqMP DP AUX";
+ 	dp->aux.dev = dp->dev;
+ 	dp->aux.drm_dev = dp->bridge.dev;
+@@ -1642,6 +1658,110 @@ static void zynqmp_dp_forced_plug(struct
+ 	zynqmp_dp_link_start(dp);
+ }
+ 
++/* -----------------------------------------------------------------------------
++ * Boot Picture
++ *
++ * A picture of the boot loader (logo) stays on until the first mode is set: the
++ * controller, its DMA channel, its pixel clock and its power domain are left as
++ * they are at probe time, and the reset and the initialization are done then.
++ * AUX transfers and hot plug detection work in between. Only with a live video
++ * input (the display is a DRM device of the PL): the DRM device of this driver
++ * uses the DMA channels itself.
++ */
++
++static bool zynqmp_dp_boot_picture_on(struct zynqmp_dp *dp)
++{
++	return !dp->dpsub->dma_enabled && !reset_control_status(dp->reset) &&
++	       zynqmp_dp_read(dp, ZYNQMP_DP_MAIN_STREAM_ENABLE) & 1;
++}
++
++static void zynqmp_dp_boot_picture_keep(struct zynqmp_dp *dp)
++{
++	/* the picture's pixel clock: nobody uses it, it would be switched off */
++	dp->boot_clk = devm_clk_get(dp->dev, "dp_vtc_pixel_clk_in");
++	if (IS_ERR(dp->boot_clk) || clk_prepare_enable(dp->boot_clk))
++		return;
++
++	pm_runtime_get_sync(dp->dev);
++	/* U-Boot leaves it off without a monitor; the AUX channel needs it */
++	zynqmp_dp_write(dp, ZYNQMP_DP_TRANSMITTER_ENABLE, 1);
++	dp->boot_picture = true;
++	dev_info(dp->dev, "boot picture kept until the first mode is set\n");
++}
++
++static void zynqmp_dp_boot_picture_release(struct zynqmp_dp *dp)
++{
++	dp->boot_picture = false;
++	clk_disable_unprepare(dp->boot_clk);
++	pm_runtime_put_sync(dp->dev);
++}
++
++static int zynqmp_dp_hw_init(struct zynqmp_dp *dp)
++{
++	int ret;
++
++	zynqmp_dp_write(dp, ZYNQMP_DP_TX_PHY_POWER_DOWN,
++			ZYNQMP_DP_TX_PHY_POWER_DOWN_ALL);
++	zynqmp_dp_set(dp, ZYNQMP_DP_PHY_RESET, ZYNQMP_DP_PHY_RESET_ALL_RESET);
++	zynqmp_dp_write(dp, ZYNQMP_DP_FORCE_SCRAMBLER_RESET, 1);
++	zynqmp_dp_write(dp, ZYNQMP_DP_TRANSMITTER_ENABLE, 0);
++	zynqmp_dp_write(dp, ZYNQMP_DP_INT_DS, 0xffffffff);
++
++	ret = zynqmp_dp_phy_init(dp);
++	if (ret)
++		return ret;
++
++	zynqmp_dp_write(dp, ZYNQMP_DP_TRANSMITTER_ENABLE, 1);
++
++	return 0;
++}
++
++/* The boot picture goes off, and what the probe left out is done. */
++static void zynqmp_dp_boot_picture_end(struct zynqmp_dp *dp)
++{
++	struct dma_chan *chan;
++
++	lockdep_assert_held(&dp->lock);
++
++	if (!dp->boot_picture)
++		return;
++
++	disable_irq(dp->irq);
++	zynqmp_dp_write(dp, ZYNQMP_DP_MAIN_STREAM_ENABLE, 0);
++	chan = dma_request_chan(dp->dev, "gfx0");
++	if (IS_ERR(chan)) {
++		dev_err(dp->dev, "boot picture: no DMA channel (%ld)\n", PTR_ERR(chan));
++	} else {
++		dmaengine_terminate_sync(chan);
++		dma_release_channel(chan);
++	}
++
++	if (zynqmp_dp_reset(dp, true) || zynqmp_dp_reset(dp, false) || zynqmp_dp_hw_init(dp))
++		dev_err(dp->dev, "initialization after the boot picture failed\n");
++	if (dp->aux.transfer) {
++		/* attached: the AUX channel and the interrupts as well */
++		zynqmp_dp_aux_hw_init(dp);
++		zynqmp_dp_write(dp, ZYNQMP_DP_INT_EN, ZYNQMP_DP_INT_ALL);
++	}
++	enable_irq(dp->irq);
++
++	/* a sound that plays already */
++	zynqmp_audio_restore(dp->dpsub);
++
++	zynqmp_dp_boot_picture_release(dp);
++}
++
++/* first step of a mode set, before the DRM device sets the pixel clock */
++static void zynqmp_dp_bridge_mode_set(struct drm_bridge *bridge,
++				      const struct drm_display_mode *mode,
++				      const struct drm_display_mode *adjusted_mode)
++{
++	struct zynqmp_dp *dp = bridge_to_dp(bridge);
++
++	guard(mutex)(&dp->lock);
++	zynqmp_dp_boot_picture_end(dp);
++}
++
+ static void zynqmp_dp_bridge_atomic_enable(struct drm_bridge *bridge,
+ 					   struct drm_atomic_state *state)
+ {
+@@ -2513,6 +2633,7 @@ static const struct drm_bridge_funcs zyn
+ 	.attach = zynqmp_dp_bridge_attach,
+ 	.detach = zynqmp_dp_bridge_detach,
+ 	.mode_valid = zynqmp_dp_bridge_mode_valid,
++	.mode_set = zynqmp_dp_bridge_mode_set,
+ 	.atomic_enable = zynqmp_dp_bridge_atomic_enable,
+ 	.atomic_disable = zynqmp_dp_bridge_atomic_disable,
+ 	.atomic_duplicate_state = drm_atomic_helper_bridge_duplicate_state,
+@@ -2680,13 +2801,18 @@ int zynqmp_dp_probe(struct zynqmp_dpsub
+ 		return dev_err_probe(dp->dev, PTR_ERR(dp->reset),
+ 				    "failed to get reset\n");
+ 
+-	ret = zynqmp_dp_reset(dp, true);
+-	if (ret < 0)
+-		return ret;
++	if (zynqmp_dp_boot_picture_on(dp))
++		zynqmp_dp_boot_picture_keep(dp);
+ 
+-	ret = zynqmp_dp_reset(dp, false);
+-	if (ret < 0)
+-		return ret;
++	if (!dp->boot_picture) {
++		ret = zynqmp_dp_reset(dp, true);
++		if (ret < 0)
++			return ret;
++
++		ret = zynqmp_dp_reset(dp, false);
++		if (ret < 0)
++			return ret;
++	}
+ 
+ 	ret = zynqmp_dp_phy_probe(dp);
+ 	if (ret)
+@@ -2713,18 +2839,13 @@ int zynqmp_dp_probe(struct zynqmp_dpsub
+ 	dp->config.misc0 &= ~ZYNQMP_DP_MAIN_STREAM_MISC0_SYNC_LOCK;
+ 	zynqmp_dp_set_format(dp, NULL, ZYNQMP_DPSUB_FORMAT_RGB, 8);
+ 
+-	zynqmp_dp_write(dp, ZYNQMP_DP_TX_PHY_POWER_DOWN,
+-			ZYNQMP_DP_TX_PHY_POWER_DOWN_ALL);
+-	zynqmp_dp_set(dp, ZYNQMP_DP_PHY_RESET, ZYNQMP_DP_PHY_RESET_ALL_RESET);
+-	zynqmp_dp_write(dp, ZYNQMP_DP_FORCE_SCRAMBLER_RESET, 1);
+-	zynqmp_dp_write(dp, ZYNQMP_DP_TRANSMITTER_ENABLE, 0);
+-	zynqmp_dp_write(dp, ZYNQMP_DP_INT_DS, 0xffffffff);
+-
+-	ret = zynqmp_dp_phy_init(dp);
+-	if (ret)
+-		goto err_reset;
+-
+-	zynqmp_dp_write(dp, ZYNQMP_DP_TRANSMITTER_ENABLE, 1);
++	if (dp->boot_picture) {
++		zynqmp_dp_write(dp, ZYNQMP_DP_INT_DS, 0xffffffff);
++	} else {
++		ret = zynqmp_dp_hw_init(dp);
++		if (ret)
++			goto err_reset;
++	}
+ 
+ 	/*
+ 	 * Now that the hardware is initialized and won't generate spurious
+@@ -2743,8 +2864,11 @@ int zynqmp_dp_probe(struct zynqmp_dpsub
+ 	return 0;
+ 
+ err_phy_exit:
+-	zynqmp_dp_phy_exit(dp);
++	if (!dp->boot_picture)
++		zynqmp_dp_phy_exit(dp);
+ err_reset:
++	if (dp->boot_picture)
++		zynqmp_dp_boot_picture_release(dp);
+ 	zynqmp_dp_reset(dp, true);
+ 	return ret;
+ }
+@@ -2753,6 +2877,9 @@ void zynqmp_dp_remove(struct zynqmp_dpsu
+ {
+ 	struct zynqmp_dp *dp = dpsub->dp;
+ 
++	scoped_guard(mutex, &dp->lock)
++		zynqmp_dp_boot_picture_end(dp);
++
+ 	zynqmp_dp_write(dp, ZYNQMP_DP_INT_DS, ZYNQMP_DP_INT_ALL);
+ 	devm_free_irq(dp->dev, dp->irq, dp);
+ 
+diff --git a/drivers/gpu/drm/xlnx/zynqmp_dpsub.h b/drivers/gpu/drm/xlnx/zynqmp_dpsub.h
+--- a/drivers/gpu/drm/xlnx/zynqmp_dpsub.h
++++ b/drivers/gpu/drm/xlnx/zynqmp_dpsub.h
+@@ -88,8 +88,10 @@ struct zynqmp_dpsub {
+ 
+ #ifdef CONFIG_DRM_ZYNQMP_DPSUB_AUDIO
+ int zynqmp_audio_init(struct zynqmp_dpsub *dpsub);
++void zynqmp_audio_restore(struct zynqmp_dpsub *dpsub);
+ void zynqmp_audio_uninit(struct zynqmp_dpsub *dpsub);
+ #else
++static inline void zynqmp_audio_restore(struct zynqmp_dpsub *dpsub) { }
+ static inline int zynqmp_audio_init(struct zynqmp_dpsub *dpsub) { return 0; }
+ static inline void zynqmp_audio_uninit(struct zynqmp_dpsub *dpsub) { }
+ #endif

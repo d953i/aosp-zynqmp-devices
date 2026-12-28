@@ -1,0 +1,95 @@
+Subject: hwc: real-time priority for the threads the present fence waits for
+
+The present fence comes from the thread that does the atomic commit and waits for its flip (patch 0003). That thread ran
+with normal priority: the service's main thread is SCHED_FIFO, but with SCHED_RESET_ON_FORK. While an app and SystemUI
+kept the CPUs busy with their own real-time UI threads, the fence signalled up to 1.9 ms late. SurfaceFlinger looks at it
+1 ms after the vsync, takes the last frame for missed and skips one, although the next picture is waiting.
+
+Give the present and the cleanup thread the priority of the main thread, and names. With this, opening the notification
+shade on the ZCU104 lost 3-5 pictures in 14 openings instead of 11-12, and at most one to a late fence.
+diff --git a/drm/DrmAtomicStateManager.cpp b/drm/DrmAtomicStateManager.cpp
+--- a/drm/DrmAtomicStateManager.cpp
++++ b/drm/DrmAtomicStateManager.cpp
+@@ -59,6 +59,7 @@
+ #include "utils/fd.h"
+ #include "utils/log.h"
+ #include "utils/properties.h"
++#include "utils/thread_priority.h"
+ 
+ namespace android::drm_hwcomposer {
+ 
+@@ -795,6 +796,7 @@
+ }
+ 
+ void DrmAtomicStateManager::ThreadFn() {
++  SetPresentThreadPriority("hwc-cleanup");
+   int tracking_at_the_moment = -1;
+ 
+   for (;;) {
+diff --git a/hwc/AsyncPresent.cpp b/hwc/AsyncPresent.cpp
+--- a/hwc/AsyncPresent.cpp
++++ b/hwc/AsyncPresent.cpp
+@@ -32,6 +32,7 @@
+ #include <utils/Trace.h>
+ 
+ #include "utils/log.h"
++#include "utils/thread_priority.h"
+ 
+ namespace android::drm_hwcomposer {
+ namespace {
+@@ -128,6 +129,7 @@
+ }
+ 
+ void AsyncPresent::ThreadFn() {
++  SetPresentThreadPriority("hwc-present");
+   for (;;) {
+     std::function<void()> job;
+     {
+diff --git a/utils/thread_priority.h b/utils/thread_priority.h
+new file mode 100644
+--- /dev/null
++++ b/utils/thread_priority.h
+@@ -0,0 +1,43 @@
++/*
++ * Copyright (C) 2026 The Android Open Source Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++#pragma once
++
++#include <pthread.h>
++#include <sched.h>
++
++#include <cstring>
++
++#include "utils/log.h"
++
++namespace android {
++
++/*
++ * Real-time priority for the calling thread, the one of the service's main thread. That one is set with SCHED_RESET_ON_FORK,
++ * so threads start with normal priority. For threads the next frame waits for: SurfaceFlinger wakes up 1 ms after the vsync
++ * and skips a frame if the present fence of the last one has not signalled by then.
++ */
++inline void SetPresentThreadPriority(const char *name) {
++  pthread_setname_np(pthread_self(), name);
++  sched_param param{};
++  param.sched_priority = 2;
++  const int err = pthread_setschedparam(pthread_self(), SCHED_FIFO, &param);
++  if (err != 0) {
++    ALOGW("%s: no real-time priority: %s", name, strerror(err));
++  }
++}
++
++}  // namespace android

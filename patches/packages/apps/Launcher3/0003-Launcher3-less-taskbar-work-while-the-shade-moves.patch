@@ -1,0 +1,177 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] Launcher3: less taskbar work while the notification shade moves
+
+On the home screen the taskbar drew its whole window 38 times while the notification shade opened and 23 times while it
+closed, on the same CPUs and GPU as the shade itself. 9 times each now:
+- The nav buttons move to their place for apps in 300 ms: in 4 steps now, as for All Apps (patch 0002).
+- The icons fade out in 300 ms: in 4 steps now, too.
+- SystemUI's state changes up to three times per movement, and each change started another fade. Animators in a set don't
+  cancel each other: the last fade went on next to the new one, and the icons went invisible and visible again within one
+  frame. Only one fade at a time now.
+- Each of those state changes also removed all nav buttons and added them again. Of that state only the visibility of the
+  a11y button matters for their layout: do it when that one changes.
+- The tint of the buttons and the alpha of the background are set only when they change; setting the same value again
+  drew the window too.
+
+Pictures missing on the display in 24 openings: ZCU104 16 -> 3, KV260 54 -> 11.
+---
+diff --git a/quickstep/src/com/android/launcher3/taskbar/LauncherTaskbarUIController.java b/quickstep/src/com/android/launcher3/taskbar/LauncherTaskbarUIController.java
+--- a/quickstep/src/com/android/launcher3/taskbar/LauncherTaskbarUIController.java
++++ b/quickstep/src/com/android/launcher3/taskbar/LauncherTaskbarUIController.java
+@@ -92,8 +92,8 @@
+     private static final Set<Integer> IN_APP_PROGRESS_INCLUDE_BACKGROUND_COLOR =
+             Set.of(ALL_APPS_PAGE_PROGRESS_INDEX);
+ 
+-    /** Steps in which the taskbar follows the All Apps transition. */
+-    private static final int ALL_APPS_PROGRESS_STEPS = 4;
++    /** Steps in which the taskbar follows All Apps and the notification shade. */
++    private static final int IN_APP_PROGRESS_STEPS = 4;
+ 
+     private final AnimatedFloat mTaskbarInAppDisplayProgress = new AnimatedFloat(
+             this::onInAppDisplayProgressChanged);
+@@ -571,12 +571,13 @@
+      *                 1 => use in-app layout
+      */
+     public void onTaskbarInAppDisplayProgressUpdate(float progress, int progressIndex) {
+-        if (progressIndex == ALL_APPS_PAGE_PROGRESS_INDEX && !hasBubbles()) {
+-            // While All Apps moves, only the position and the color of the nav buttons change
+-            // here, but each change draws the whole taskbar window, after the launcher's frame on
+-            // the same render thread. A few steps look the same.
+-            progress = Math.round(progress * ALL_APPS_PROGRESS_STEPS)
+-                    / (float) ALL_APPS_PROGRESS_STEPS;
++        if ((progressIndex == ALL_APPS_PAGE_PROGRESS_INDEX
++                || progressIndex == SYSUI_SURFACE_PROGRESS_INDEX) && !hasBubbles()) {
++            // While All Apps or the notification shade moves, only the position and the color of the
++            // nav buttons change here, but each change draws the whole taskbar window. A few steps
++            // look the same.
++            progress = Math.round(progress * IN_APP_PROGRESS_STEPS)
++                    / (float) IN_APP_PROGRESS_STEPS;
+         }
+         boolean shouldUpdateNavbar = true;
+         if (progressIndex == MINUS_ONE_PAGE_PROGRESS_INDEX && mIgnoreOverlayUpdateOnHomePress) {
+diff --git a/quickstep/src/com/android/launcher3/taskbar/NavbarButtonsViewController.java b/quickstep/src/com/android/launcher3/taskbar/NavbarButtonsViewController.java
+--- a/quickstep/src/com/android/launcher3/taskbar/NavbarButtonsViewController.java
++++ b/quickstep/src/com/android/launcher3/taskbar/NavbarButtonsViewController.java
+@@ -732,6 +732,7 @@
+         updateStateForFlag(FLAG_IME_SWITCHER_BUTTON_VISIBLE, isImeSwitcherButtonVisible);
+         updateStateForFlag(FLAG_IME_VISIBLE, isImeVisible);
+         updateStateForFlag(FLAG_BACK_DISMISS_IME, isBackDismissIme);
++        final boolean a11yVisibleChanged = a11yVisible != isA11yButtonVisible();
+         updateStateForFlag(FLAG_A11Y_VISIBLE, a11yVisible);
+         updateStateForFlag(FLAG_DISABLE_HOME, isHomeDisabled);
+         updateStateForFlag(FLAG_DISABLE_RECENTS, isRecentsDisabled);
+@@ -747,7 +748,12 @@
+             boolean a11yLongClickable =
+                     (sysUiStateFlags & SYSUI_STATE_A11Y_BUTTON_LONG_CLICKABLE) != 0;
+             mA11yButton.setLongClickable(a11yLongClickable);
+-            updateButtonLayoutSpacing();
++            // This removes all the buttons and adds them again, and SystemUI's state changes three
++            // times while the notification shade opens. Of that state, only the visibility of the
++            // a11y button matters for the layout.
++            if (a11yVisibleChanged || mNavButtonContainer.getChildCount() == 0) {
++                updateButtonLayoutSpacing();
++            }
+         }
+ 
+         if (mNavButtonContainer.getChildCount() > 0) {
+@@ -1092,7 +1098,12 @@
+      */
+     private void applyButtonColors(int iconColor) {
+         for (ImageView button : mAllButtons) {
+-            button.setImageTintList(ColorStateList.valueOf(iconColor));
++            // The color animations (e.g. for the notification shade) call this in every frame, often
++            // with the same color. Each new tint draws the whole taskbar window.
++            ColorStateList tint = button.getImageTintList();
++            if (tint == null || tint.isStateful() || tint.getDefaultColor() != iconColor) {
++                button.setImageTintList(ColorStateList.valueOf(iconColor));
++            }
+             Drawable background = button.getBackground();
+             if (background instanceof KeyButtonRipple) {
+                 ((KeyButtonRipple) background).setDarkIntensity(
+diff --git a/quickstep/src/com/android/launcher3/taskbar/TaskbarActivityContext.java b/quickstep/src/com/android/launcher3/taskbar/TaskbarActivityContext.java
+--- a/quickstep/src/com/android/launcher3/taskbar/TaskbarActivityContext.java
++++ b/quickstep/src/com/android/launcher3/taskbar/TaskbarActivityContext.java
+@@ -64,7 +64,9 @@
+ 
+ import static java.lang.invoke.MethodHandles.Lookup.PROTECTED;
+ 
++import android.animation.Animator;
+ import android.animation.AnimatorSet;
++import android.animation.TimeInterpolator;
+ import android.animation.ValueAnimator;
+ import android.app.ActivityOptions;
+ import android.app.PendingIntent;
+@@ -246,6 +248,9 @@
+     private static final Uri URI_USER_SETUP_COMPLETE = Secure.getUriFor(Secure.USER_SETUP_COMPLETE);
+     private static final Uri URI_NAV_BAR_KIDS_MODE = Secure.getUriFor(Secure.NAV_BAR_KIDS_MODE);
+ 
++    /** Steps in which the taskbar fades behind the notification shade. */
++    private static final int SHADE_FADE_STEPS = 4;
++
+     private static final String TAG = "TaskbarActivityContext";
+ 
+     public static final int TASKBAR_WINDOW_FULLSCREEN_DRAG = 1;
+@@ -304,6 +309,8 @@
+     private final boolean mIsNavBarKidsMode;
+ 
+     private boolean mUserUnlocked;
++    @Nullable
++    private AnimatorSet mShadeFadeAnim;
+     private boolean mIsDestroyed = false;
+ 
+     // The bounds of the taskbar items relative to TaskbarDragLayer
+@@ -1512,11 +1519,33 @@
+         }
+ 
+         float alpha = isExpanded ? 0 : 1;
++        // SystemUI's state changes several times while the shade moves. Animators in a set don't
++        // cancel each other: the last fade went on next to the new one, and the icons changed
++        // between the values of both in every frame.
++        if (mShadeFadeAnim != null && mShadeFadeAnim.isRunning()) {
++            if (isExpandedUpdated) {
++                mShadeFadeAnim.cancel();
++            } else if (skipAnim) {
++                mShadeFadeAnim.end();
++            } else {
++                updateTaskbarSnapshot(mShadeFadeAnim, isExpanded);
++                return;
++            }
++        }
+         AnimatorSet anim = new AnimatorSet();
+-        anim.play(mControllers.taskbarViewController.getTaskbarIconAlpha().get(
+-                TaskbarViewController.ALPHA_INDEX_NOTIFICATION_EXPANDED).animateToValue(alpha));
+-        anim.play(mControllers.taskbarDragLayerController.getNotificationShadeBgTaskbar()
+-                .animateToValue(alpha));
++        mShadeFadeAnim = anim;
++        // Each change draws the whole taskbar window while the shade moves. A few steps look the
++        // same.
++        final TimeInterpolator steps = t ->
++                Math.round(t * SHADE_FADE_STEPS) / (float) SHADE_FADE_STEPS;
++        Animator iconAnim = mControllers.taskbarViewController.getTaskbarIconAlpha().get(
++                TaskbarViewController.ALPHA_INDEX_NOTIFICATION_EXPANDED).animateToValue(alpha);
++        iconAnim.setInterpolator(steps);
++        anim.play(iconAnim);
++        Animator bgAnim = mControllers.taskbarDragLayerController.getNotificationShadeBgTaskbar()
++                .animateToValue(alpha);
++        bgAnim.setInterpolator(steps);
++        anim.play(bgAnim);
+ 
+         if (isExpandedUpdated) {
+             mControllers.bubbleControllers.ifPresent(controllers -> {
+diff --git a/quickstep/src/com/android/launcher3/taskbar/TaskbarDragLayer.java b/quickstep/src/com/android/launcher3/taskbar/TaskbarDragLayer.java
+--- a/quickstep/src/com/android/launcher3/taskbar/TaskbarDragLayer.java
++++ b/quickstep/src/com/android/launcher3/taskbar/TaskbarDragLayer.java
+@@ -58,7 +58,12 @@
+             new FloatProperty<>("taskbarBgAlpha") {
+                 @Override
+                 public void setValue(TaskbarDragLayer dragLayer, float alpha) {
+-                    dragLayer.mBackgroundRenderer.getPaint().setAlpha((int) (alpha * 255));
++                    // Several animations (e.g. for the notification shade) set this in every frame,
++                    // also when the background stays invisible. Each invalidate draws the whole
++                    // taskbar window.
++                    final int paintAlpha = (int) (alpha * 255);
++                    if (dragLayer.mBackgroundRenderer.getPaint().getAlpha() == paintAlpha) return;
++                    dragLayer.mBackgroundRenderer.getPaint().setAlpha(paintAlpha);
+                     dragLayer.invalidate();
+                 }
+ 
