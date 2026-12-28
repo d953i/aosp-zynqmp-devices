@@ -37,6 +37,7 @@
 #define AP1302_MAX_WIDTH			4224U
 #define AP1302_MAX_HEIGHT			4092U
 
+#define AP1302_REG_8BIT(n)			((1 << 24) | (n))
 #define AP1302_REG_16BIT(n)			((2 << 24) | (n))
 #define AP1302_REG_32BIT(n)			((4 << 24) | (n))
 #define AP1302_REG_SIZE(n)			((n) >> 24)
@@ -394,6 +395,7 @@ struct ap1302_sensor_info {
 	struct ap1302_size resolution;
 	u32 format;
 	const struct ap1302_sensor_supply *supplies;
+	u32 mode_select;	/* streaming (1) / standby (0) register, 0 if unknown */
 };
 
 struct ap1302_sensor {
@@ -511,6 +513,7 @@ static const struct ap1302_sensor_info ap1302_sensor_info[] = {
 		.model = "onnn,ar1335",
 		.name = "ar1335",
 		.i2c_addr = 0x36,
+		.mode_select = AP1302_REG_8BIT(0x0100),
 		.resolution = { 4208, 3120 },
 		.format = MEDIA_BUS_FMT_SGRBG10_1X10,
 		.supplies = (const struct ap1302_sensor_supply[]) {
@@ -1215,6 +1218,38 @@ static int ap1302_configure(struct ap1302_device *ap1302)
 	return 0;
 }
 
+/*
+ * The AP1302 leaves the sensors running when it is stalled. Their readout loads
+ * the supplies at the line rate, which shows as moving lines in the image of
+ * another camera on the same supplies. Put them in standby while there is no
+ * stream. The caller ignores a failed standby: it only brings the lines back.
+ */
+static int ap1302_sensors_stream(struct ap1302_device *ap1302, bool enable)
+{
+	u32 reg = ap1302->sensor_info->mode_select;
+	unsigned int i;
+	int err = 0;
+
+	if (!reg)
+		return 0;
+
+	for (i = 0; i < ARRAY_SIZE(ap1302->sensors); ++i) {
+		int ret;
+
+		if (!ap1302->sensors[i].dev)
+			continue;
+
+		ret = ap1302_sipm_write(ap1302, i, reg, enable);
+		if (ret < 0) {
+			dev_warn(ap1302->dev, "Failed to %s sensor %u: %d\n",
+				 enable ? "wake" : "suspend", i, ret);
+			err = ret;
+		}
+	}
+
+	return err;
+}
+
 static int ap1302_stall(struct ap1302_device *ap1302, bool stall)
 {
 	int ret = 0;
@@ -1238,9 +1273,16 @@ static int ap1302_stall(struct ap1302_device *ap1302, bool stall)
 		if (ret < 0)
 			return ret;
 
+		ap1302_sensors_stream(ap1302, false);
+
 		ap1302->streaming = false;
 		return 0;
 	} else {
+		/* The sensors have to run before the AP1302 waits for frames. */
+		ret = ap1302_sensors_stream(ap1302, true);
+		if (ret < 0)
+			return ret;
+
 		ap1302_write(ap1302, AP1302_SYS_START, AP1302_SYS_START_PLL_LOCK |
 				AP1302_SYS_START_STALL_STATUS |	AP1302_SYS_START_STALL_EN |
 				AP1302_SYS_START_STALL_MODE_DISABLED, &ret);
