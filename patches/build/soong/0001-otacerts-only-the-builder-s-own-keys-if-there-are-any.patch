@@ -1,0 +1,16 @@
+diff --git a/etc/otacerts_zip.go b/etc/otacerts_zip.go
+index 61698ba..6a67362 100644
+--- a/etc/otacerts_zip.go
++++ b/etc/otacerts_zip.go
+@@ -141,6 +141,11 @@ func (m *otacertsZipModule) GenerateAndroidBuildActions(ctx android.ModuleContex
+ 	// Read .x509.pem files listed  in PRODUCT_EXTRA_OTA_KEYS or PRODUCT_EXTRA_RECOVERY_KEYS.
+ 	extras := ctx.Config().ExtraOtaKeys(ctx, m.InRecovery() || m.InOtaRecoveryRamdisk())
+ 	srcPaths := append([]android.SourcePath{pem}, extras...)
++	// AMD: with keys of the builder (PRODUCT_EXTRA_OTA_KEYS) accept updates signed with these only: the default is
++	// AOSP's test key, which everybody has.
++	if len(extras) > 0 {
++		srcPaths = extras
++	}
+ 	outputPath := android.PathForModuleOut(ctx, m.outputFileName())
+ 
+ 	rule := android.NewRuleBuilder(pctx, ctx)

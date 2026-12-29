@@ -1,0 +1,14 @@
+diff --git a/core/Makefile b/core/Makefile
+index 3bbaae0..fee8f73 100644
+--- a/core/Makefile
++++ b/core/Makefile
+@@ -7694,7 +7694,8 @@ INTERNAL_OTA_METADATA := $(PRODUCT_OUT)/ota_metadata
+ 
+ $(call declare-0p-target,$(INTERNAL_OTA_METADATA))
+ 
+-$(INTERNAL_OTA_PACKAGE_TARGET): KEY_CERT_PAIR := $(DEFAULT_KEY_CERT_PAIR)
++# AMD: A17_OTA_KEY (environment, a17_8_ota.sh): the builder's own key, path without .pk8 / .x509.pem
++$(INTERNAL_OTA_PACKAGE_TARGET): KEY_CERT_PAIR := $(or $(A17_OTA_KEY),$(DEFAULT_KEY_CERT_PAIR))
+ $(INTERNAL_OTA_PACKAGE_TARGET): .KATI_IMPLICIT_OUTPUTS := $(INTERNAL_OTA_METADATA)
+ $(INTERNAL_OTA_PACKAGE_TARGET): $(BUILT_TARGET_FILES_DIR) $(OTA_FROM_TARGET_FILES) $(INTERNAL_OTATOOLS_FILES)
+ 	@echo "Package OTA: $@"
