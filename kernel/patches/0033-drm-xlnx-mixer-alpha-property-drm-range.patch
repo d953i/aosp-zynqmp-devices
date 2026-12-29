@@ -1,4 +1,3 @@
-From: Claude <noreply@anthropic.com>
 Subject: [PATCH] drm: xlnx: mixer: alpha plane property in the DRM range
 
 The mixer's "alpha" plane property took the layer register range 0..256. DRM's alpha property (and

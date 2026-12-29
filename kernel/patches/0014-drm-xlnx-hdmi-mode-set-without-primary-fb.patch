@@ -1,4 +1,3 @@
-From: Claude <noreply@anthropic.com>
 Subject: [PATCH] drm: xlnx_pl: hdmi20: mode set without a primary framebuffer
 
 xlnx_drm_hdmi_encoder_atomic_mode_set() took the TX input format from

@@ -1,4 +1,3 @@
-From: Claude <noreply@anthropic.com>
 Subject: [PATCH] surfaceeffects: ripple: no shader pass while idle
 
 RippleEffectNode.draw() drew the full-size RippleShader rect on every draw, also when no ripple was running.

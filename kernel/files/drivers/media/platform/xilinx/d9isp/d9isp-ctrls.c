@@ -260,6 +260,7 @@ static int d9isp_s_ctrl(struct v4l2_ctrl *ctrl)
 
 			isp_wr(isp, D9ISP_DMSC + DMSC_BAYER, b);
 			d9isp_reg_update(isp, D9ISP_AWB + AWB_CTRL, AWB_CTRL_BAYER, FIELD_PREP(AWB_CTRL_BAYER, b));
+			d9isp_af_bayer(isp, b);
 		}
 		return 0;
 	case V4L2_CID_EXPOSURE_AUTO:
@@ -402,6 +403,8 @@ int d9isp_ctrls_init(struct d9isp *isp)
 		case D9ISP_CID_BAYER:		isp->bayer = ctrl; break;
 		case V4L2_CID_EXPOSURE_AUTO:	isp->ae_auto = ctrl; break;
 		case V4L2_CID_AUTO_WHITE_BALANCE: isp->awb_auto = ctrl; break;
+		case D9ISP_CID_AE_MIN_COUNT:	isp->ae_min_count = ctrl; break;
+		case D9ISP_CID_AWB_MIN_COUNT:	isp->awb_min_count = ctrl; break;
 		case D9ISP_CID_AE_USE_SENSOR:	isp->ae_use_sensor = ctrl->val; break;
 		case D9ISP_CID_AE_USE_AGAIN:	isp->ae_use_again = ctrl->val; break;
 		case D9ISP_CID_GAMMA_RED:	isp->gamma_ctrl[0] = ctrl; break;
@@ -413,6 +416,7 @@ int d9isp_ctrls_init(struct d9isp *isp)
 		if (d->id >= D9ISP_CID_BNR_STRENGTH && d->id <= D9ISP_CID_BNR_BLACK)
 			isp->bnr_ctrl[nbnr++] = ctrl;
 	}
+	d9isp_af_ctrls_init(isp);
 	if (h->error) {
 		ret = h->error;
 		v4l2_ctrl_handler_free(h);
@@ -438,7 +442,7 @@ static bool d9isp_reg_ok(struct d9isp *isp, u32 off)
 		{ D9ISP_AE, 0x1000, D9ISP_BLK_AE }, { D9ISP_DMSC, 0x10000, D9ISP_BLK_DEMOSAIC },
 		{ D9ISP_CCM, 0x1000, D9ISP_BLK_CCM }, { D9ISP_GAMMA, 0x10000, D9ISP_BLK_GAMMA },
 		{ D9ISP_SHARP, 0x1000, D9ISP_BLK_SHARP }, { D9ISP_FB, 0x10000, D9ISP_BLK_FRMBUF },
-		{ D9ISP_SCL, 0x40000, D9ISP_BLK_SCALER },
+		{ D9ISP_AF, 0x1000, D9ISP_BLK_AF }, { D9ISP_SCL, 0x40000, D9ISP_BLK_SCALER },
 	};
 	unsigned int i;
 

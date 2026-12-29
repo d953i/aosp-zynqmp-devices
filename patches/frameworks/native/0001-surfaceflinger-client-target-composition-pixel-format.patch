@@ -1,4 +1,3 @@
-From: Claude <noreply@anthropic.com>
 Subject: [PATCH] surfaceflinger: client target of physical displays in the composition pixel format
 
 processDisplayAdded() and RenderSurface::initialize() gave every physical display an RGBA_8888 client target,

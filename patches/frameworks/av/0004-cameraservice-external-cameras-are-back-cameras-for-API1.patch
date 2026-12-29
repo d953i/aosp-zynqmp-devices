@@ -1,0 +1,21 @@
+Subject: [PATCH] cameraservice: external cameras are back cameras for the old camera API
+
+Apps on android.hardware.Camera (the video mode of the Camera app is one) got LENS_FACING_EXTERNAL as a front camera,
+and the service mirrors the preview of those: the picture had left and right swapped, unlike the Camera2 preview, the
+photos and the videos. AMD KV260, 2026-12-28. Added by _configs_zynqmp_aosp17 patches/frameworks/av
+(a17_3_prep_device.sh).
+diff --git a/services/camera/libcameraservice/common/CameraProviderManager.cpp b/services/camera/libcameraservice/common/CameraProviderManager.cpp
+index 3b345a7..a7aee51 100644
+--- a/services/camera/libcameraservice/common/CameraProviderManager.cpp
++++ b/services/camera/libcameraservice/common/CameraProviderManager.cpp
+@@ -3143,7 +3143,9 @@ status_t CameraProviderManager::ProviderInfo::DeviceInfo3::getCameraInfo(
+                 info->facing = hardware::CAMERA_FACING_BACK;
+                 break;
+             case ANDROID_LENS_FACING_EXTERNAL:
+-                // Map external to front for legacy API
++                // Map external to back for legacy API: as a front camera its preview would be mirrored
++                info->facing = hardware::CAMERA_FACING_BACK;
++                break;
+             case ANDROID_LENS_FACING_FRONT:
+                 info->facing = hardware::CAMERA_FACING_FRONT;
+                 break;

@@ -1,4 +1,3 @@
-From: Claude <noreply@anthropic.com>
 Subject: [PATCH] ganesh: split big rounded rectangles when there is no instancing
 
 FillRRectOp needs instancing, which OpenGL ES 2.0 GPUs (Mali-400) do not have. Rounded rectangles then go through

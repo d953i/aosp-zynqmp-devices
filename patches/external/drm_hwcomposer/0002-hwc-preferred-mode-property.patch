@@ -1,4 +1,3 @@
-From: Claude <noreply@anthropic.com>
 Subject: [PATCH] hwc: vendor.hwc.drm.preferred_mode property for the boot mode
 
 drm_hwcomposer boots in the first mode KMS flags preferred (the monitor's EDID choice); a video= kernel argument

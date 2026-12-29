@@ -1587,11 +1587,9 @@ static int ar1335_probe(struct i2c_client *client)
 
     lens_node = of_parse_phandle(dev->of_node, "lens-focus", 0);
     if (lens_node) {
-        retval = of_property_read_u32(lens_node, "id", &sensor->focus_lens.id);
-        if (retval) {
-            dev_err(dev, "lens-focus id missing or invalid\n");
-            return retval;
-        }
+        /* "id" is the vvcam framework's; a V4L2 lens (v4l2_async_register_subdev_sensor finds it) has none */
+        if (of_property_read_u32(lens_node, "id", &sensor->focus_lens.id))
+            sensor->focus_lens.id = 0;
         memcpy(sensor->focus_lens.name, lens_node->name, strlen(lens_node->name));
     }
 

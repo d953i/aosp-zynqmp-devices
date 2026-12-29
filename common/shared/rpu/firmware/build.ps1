@@ -27,7 +27,9 @@ $cflags = @('-DSDT', '-mcpu=cortex-r5', '-mfloat-abi=hard', '-mfpu=vfpv3-d16', '
     '-DXPAR_SCUGIC_0_DEVICE_ID=XPAR_XSCUGIC_0_BASEADDR',
     '-DXPAR_XIPIPSU_0_INT_ID=XPAR_XIPIPSU_0_INTR',
     '-DXPAR_XIPIPSU_0_BASE_ADDRESS=XPAR_XIPIPSU_0_BASEADDR',
-    "-I$src", "-I$Bsp\include")
+    "-I$src", "-I$Bsp\include",
+    # source names (__FILE__) without this machine's paths; the BSP's libraries: vitis_platform.py
+    "-ffile-prefix-map=$Bsp=bsp", "-ffile-prefix-map=$here\=")
 #if ($Board -eq 'kv260') { $cflags += '-DRPU_NO_UART' }
 # 2026-12-18: + RPU_BOARD_KV260 (the "info" reply names the board)
 if ($Board -eq 'kv260') { $cflags += '-DRPU_NO_UART', '-DRPU_BOARD_KV260' }

@@ -5,7 +5,7 @@
 
 update_engine reads payload.bin straight out of the .zip over HTTP, so latest.json holds its offset and size there and
 the lines of payload_properties.txt (hashes). Boards see the new package only when latest.json is replaced, in one step.
-Usage: ota_publish.py PACKAGE.zip --product P --pl DESIGN|none --version V [--notes TEXT] [--root DIR] [--keep 2]
+Usage: ota_publish.py PACKAGE.zip --product P --pl DESIGN|none --version V [--android "17 QPR2"] [--notes TEXT] [--root DIR] [--keep 2]
 """
 import argparse
 import json
@@ -30,7 +30,7 @@ def entry_offset(path, info):
     return info.header_offset + 30 + name + extra
 
 
-def manifest(path, product, pl, version, notes):
+def manifest(path, product, pl, version, notes, android=""):
     with zipfile.ZipFile(path) as z:
         meta = dict(l.split("=", 1) for l in z.read("META-INF/com/android/metadata").decode().splitlines() if "=" in l)
         props = [l for l in z.read("payload_properties.txt").decode().splitlines() if "=" in l]
@@ -47,6 +47,7 @@ def manifest(path, product, pl, version, notes):
         "pl": pl,
         "version": version,
         "timestamp": int(meta["post-timestamp"]),
+        "android": android,
         "security_patch": meta.get("post-security-patch-level", ""),
         "notes": notes,
         "file": f"{product}-{pl}-{version}.zip",
@@ -57,11 +58,11 @@ def manifest(path, product, pl, version, notes):
     }
 
 
-def publish(path, root, product, pl, version, notes="", keep=2):
+def publish(path, root, product, pl, version, notes="", keep=2, android=""):
     for v in (product, pl, version):
         if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*", v):
             raise ValueError(f"bad name: {v!r}")
-    m = manifest(path, product, pl, version, notes)
+    m = manifest(path, product, pl, version, notes, android)
     d = os.path.join(root, product, pl)
     os.makedirs(d, exist_ok=True)
     need = m["file_size"] + (1 << 30)
@@ -96,11 +97,12 @@ def main():
     p.add_argument("--pl", required=True)
     p.add_argument("--version", required=True)
     p.add_argument("--notes", default="")
+    p.add_argument("--android", default="", help="Android version the OTAUpdate app shows")
     p.add_argument("--root", default=os.path.expanduser("~/ota_zynqmp"))
     p.add_argument("--keep", type=int, default=2)
     a = p.parse_args()
     try:
-        m = publish(a.package, a.root, a.product, a.pl, a.version, a.notes, a.keep)
+        m = publish(a.package, a.root, a.product, a.pl, a.version, a.notes, a.keep, a.android)
     except (ValueError, KeyError, OSError, zipfile.BadZipFile) as e:
         sys.exit(f"not published: {e}")
     print(f"published {m['file']} ({m['file_size'] / 1e6:.0f} MB) in {a.root}/{a.product}/{a.pl}")

@@ -1,4 +1,3 @@
-From: Claude <noreply@anthropic.com>
 Subject: [PATCH] camera: external camera HAL: prefer YUV formats over RGB24 at the same size
 
 The d9ISP pipelines of the AMD KV260 (IAS1 AR1335, RPi IMX519) offer NV12 / NV16 / YUYV / UYVY as well as RGB24

@@ -1,11 +1,12 @@
 // Copyright (C) 2026 Dmitriy Ivashin
 // SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 //
-// Updater: OTA client. Asks an OTA server (ota/ota_server.py) for a newer build of this product and PL design and lets
+// OTAUpdate: OTA client. Asks an OTA server (ota/ota_server.py) for a newer build of this product and PL design and lets
 // update_engine stream it into the other slot. In the app list and Settings > System > "System updates".
+// Until 2026-12-29 "Updater"; the package name stays com.amd.updater: it keeps its data and permissions.
 // update_engine's service and REBOOT need the platform certificate (sepolicy/platform_app.te).
 android_app {
-    name: "Updater",
+    name: "OTAUpdate",
     srcs: ["src/**/*.java"],
     platform_apis: true,
     system_ext_specific: true,

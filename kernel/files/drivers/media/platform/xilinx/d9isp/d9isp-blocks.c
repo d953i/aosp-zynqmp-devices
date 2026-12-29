@@ -329,6 +329,7 @@ int d9isp_pipe_start(struct d9isp *isp)
 {
 	const struct v4l2_mbus_framefmt *in = &isp->fmt[0];
 	u32 bayer = isp->bayer->val ? isp->bayer->val - 1 : d9isp_bayer_of_code(in->code);
+	u32 area;
 	int ret;
 
 	/* downstream first: every core waits for a frame start once started */
@@ -345,6 +346,17 @@ int d9isp_pipe_start(struct d9isp *isp)
 	isp_wr(isp, D9ISP_DMSC + HLS_CTRL, HLS_START | HLS_AUTO);
 
 	d9isp_reg_update(isp, D9ISP_AWB + AWB_CTRL, AWB_CTRL_BAYER, FIELD_PREP(AWB_CTRL_BAYER, bayer));
+
+	/*
+	 * The first frame after a start can be a fragment of a few lines. Auto exposure took it for a dark picture and
+	 * doubled the gain, and white balance followed the clipped frames after it: a green picture for two seconds.
+	 * So a frame needs 1/256 of its pixels to count (of each color for AWB), or more if the control asks for it.
+	 */
+	area = in->width * in->height;
+	if (isp->ae_min_count)
+		isp_wr(isp, D9ISP_AE + AE_MIN_COUNT, max_t(u32, isp->ae_min_count->val, area / 256));
+	if (isp->awb_min_count)
+		isp_wr(isp, D9ISP_AWB + AWB_MIN_COUNT, max_t(u32, isp->awb_min_count->val, area / 1024));
 
 	/* clear the "lines late" flags the previous stop left */
 	if (isp_has(isp, D9ISP_BLK_DPC))
@@ -466,6 +478,7 @@ void d9isp_status(struct d9isp *isp, struct d9isp_status *st)
 		st->fb_last = isp_rd(isp, D9ISP_FB + FB_LAST);
 		st->fb_stall = isp_rd(isp, D9ISP_FB + FB_STALL);
 	}
+	d9isp_af_fill_status(isp, st);
 	st->fb_errors = isp->fb_bad;
 	st->fb_overflows = isp->fb_overflows;
 }

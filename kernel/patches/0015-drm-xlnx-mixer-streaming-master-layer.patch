@@ -1,4 +1,3 @@
-From: Claude <noreply@anthropic.com>
 Subject: [PATCH] drm: xlnx_pl: mixer: streaming master layer only with its own framebuffer
 
 Setting the DRM primary plane (an overlay layer, xlnx,layer-primary) also enabled the hardware master layer. In

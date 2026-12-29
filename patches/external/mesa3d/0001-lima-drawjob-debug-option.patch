@@ -1,4 +1,3 @@
-From: Claude <noreply@anthropic.com>
 Subject: [PATCH] lima: drawjob debug option, shader-db lines to logcat
 
 Profiling aid for the ZCU104 (Mali-400 MP2): every SystemUI frame costs ~104 ms of PP time at 1280x720 whatever it

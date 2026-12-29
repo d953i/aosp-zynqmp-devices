@@ -1,4 +1,3 @@
-From: Claude <noreply@anthropic.com>
 Subject: [PATCH] Android.bp: build Open Camera in AOSP (android_app, prebuilt AndroidX)
 
 The Gradle project app/src/main as an android_app with AOSP 17 prebuilt AndroidX (appcompat, core, activity,

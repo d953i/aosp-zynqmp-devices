@@ -5,7 +5,7 @@
 // r2n_test: on-board test of the PL RGBA -> NV12 engine IP (/dev/rgba2nv12) without the encoder.
 // CMA dma-heap buffers, random + saturating RGBA, every Y/UV byte compared with the C reference (the engine's
 // arithmetic: BT.601 limited, 2x2 sums), padding bytes must stay untouched, then a timing loop.
-// Usage (root): r2n_test [width height [loops]]    Claude 2026-12-13
+// Usage (root): r2n_test [width height [loops]]
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/dma-buf.h>

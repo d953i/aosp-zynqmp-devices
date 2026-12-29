@@ -2,7 +2,7 @@
  * Copyright (C) 2026 Dmitriy Ivashin
  * SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
  *
- * OTA client: shows the running build, asks the OTA server for a newer one for this product and PL design, and has
+ * OTA client: shows what is in the slots a and b, asks the OTA server for a newer one for this product and PL design, and has
  * update_engine stream it into the other slot. The running system stays usable meanwhile; the new one starts with the
  * next restart, and U-Boot goes back to the old slot if it does not boot.
  * update_engine keeps the state: the app can be closed during an update and shows the progress again when reopened.
@@ -13,6 +13,9 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.res.TypedArray;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.PowerManager;
@@ -35,13 +38,14 @@ import android.widget.TextView;
 import java.util.Date;
 
 public class MainActivity extends Activity {
-    private static final String TAG = "Updater";
+    private static final String TAG = "OTAUpdate";
     private static final String SERVER = "server";
     private static final String LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK";
 
     private final UpdateEngine mEngine = new UpdateEngine();
     private SharedPreferences mPrefs;
     private TextView mState, mDetails;
+    private LinearLayout mSlots;
     private ProgressBar mProgress;
     private Button mCheck, mInstall, mCancel, mRestart, mServer;
     private Update mUpdate;                 // a newer build the server has
@@ -54,7 +58,14 @@ public class MainActivity extends Activity {
         public void onStatusUpdate(int status, float percent) {
             if (status != mStatus) Log.i(TAG, "update_engine status " + status);
             boolean first = mStatus < 0;
+            boolean change = status != mStatus;
             mStatus = status;
+            if (status == UpdateEngine.UpdateStatusConstants.UPDATED_NEED_REBOOT) {
+                if (change) SlotStore.installed(MainActivity.this);
+            } else if (first && status == UpdateEngine.UpdateStatusConstants.IDLE) {
+                SlotStore.failed(MainActivity.this);        // an update that ended while the app was closed
+            }
+            if (change) showSlots();
             mProgress.setProgress((int) (percent * 1000));
             show();
             if (first && status == UpdateEngine.UpdateStatusConstants.IDLE) check();
@@ -63,7 +74,13 @@ public class MainActivity extends Activity {
         @Override
         public void onPayloadApplicationComplete(int error) {
             Log.i(TAG, "update finished, error code " + error);
-            if (error != UpdateEngine.ErrorCodeConstants.SUCCESS) mMessage = errorText(error);
+            if (error == UpdateEngine.ErrorCodeConstants.SUCCESS) {
+                SlotStore.installed(MainActivity.this);
+            } else {
+                mMessage = errorText(error);
+                SlotStore.failed(MainActivity.this);
+            }
+            showSlots();
             show();
         }
     };
@@ -76,11 +93,11 @@ public class MainActivity extends Activity {
         LinearLayout l = new LinearLayout(this);
         l.setOrientation(LinearLayout.VERTICAL);
         l.setPadding(pad, pad, pad, pad);
-        text(l, 20).setText(Build.MODEL + ", Android " + Build.VERSION.RELEASE);
-        String slot = SystemProperties.get("ro.boot.slot_suffix", "");
-        text(l, 14).setText("Build " + Build.VERSION.INCREMENTAL + " of " + date(Build.TIME / 1000)
-                + "\nProduct " + Build.PRODUCT + ", bitstream " + pl()
-                + (slot.isEmpty() ? "" : ", slot " + slot.substring(1)));
+        text(l, 20).setText(Build.MODEL + ", Android " + Build.VERSION.RELEASE_OR_PREVIEW_DISPLAY);
+        text(l, 14).setText("Product " + Build.PRODUCT + ", bitstream " + pl());
+        mSlots = new LinearLayout(this);
+        mSlots.setPadding(0, pad / 2, 0, 0);
+        l.addView(mSlots);
         mState = text(l, 18);
         mState.setPadding(0, pad, 0, 0);
         mDetails = text(l, 14);
@@ -100,6 +117,7 @@ public class MainActivity extends Activity {
             return WindowInsets.CONSUMED;
         });
         setContentView(s);
+        showSlots();
         show();
         // with a handler: without one the callbacks come on a binder thread, which may not touch the views
         if (!mEngine.bind(mCallback, getMainThreadHandler())) {
@@ -112,6 +130,55 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         mEngine.unbind();
         super.onDestroy();
+    }
+
+    /** Both slots side by side, a frame in the accent colour around the running one. */
+    private void showSlots() {
+        Slots s = SlotStore.load(this);
+        mSlots.removeAllViews();
+        if (s.current.isEmpty()) {
+            text(mSlots, 14).setText("Build " + Build.VERSION.INCREMENTAL + " of " + date(Build.TIME / 1000));
+            return;
+        }
+        float dp = getResources().getDisplayMetrics().density;
+        TypedArray c = obtainStyledAttributes(new int[] {android.R.attr.colorAccent, android.R.attr.textColorSecondary});
+        for (String slot : new String[] {"a", "b"}) {
+            boolean runs = slot.equals(s.current);
+            LinearLayout box = new LinearLayout(this);
+            box.setOrientation(LinearLayout.VERTICAL);
+            int pad = (int) (12 * dp);
+            box.setPadding(pad, pad, pad, pad);
+            GradientDrawable frame = new GradientDrawable();
+            frame.setCornerRadius(8 * dp);
+            frame.setStroke((int) ((runs ? 2 : 1) * dp), c.getColor(runs ? 0 : 1, 0xff808080));
+            box.setBackground(frame);
+            TextView title = text(box, 16);
+            title.setText("Slot " + slot + (runs ? " (current)" : ""));
+            title.setTypeface(Typeface.DEFAULT_BOLD);
+            if (!s.android(slot).isEmpty()) text(box, 14).setText("Android " + s.android(slot));
+            String build = s.build(slot);
+            text(box, 14).setText(build.isEmpty() ? "No build known" : "Build " + build);
+            if (s.time(slot) != 0) text(box, 14).setText("Made " + date(s.time(slot)));
+            text(box, 14).setText(slotState(s, slot, runs));
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1);
+            if (slot.equals("a")) p.setMarginEnd((int) (12 * dp));
+            mSlots.addView(box, p);
+        }
+        c.recycle();
+    }
+
+    private String slotState(Slots s, String slot, boolean runs) {
+        if (runs) return "Running" + (s.seen(slot) == 0 ? "" : " since " + date(s.seen(slot) / 1000));
+        switch (s.state(slot)) {
+            case Slots.STARTED:
+                return "Not running" + (s.seen(slot) == 0 ? "" : ", last started " + date(s.seen(slot) / 1000));
+            case Slots.EMPTY: return "Nothing installed yet";
+            case Slots.INSTALLING: return "Update is being installed";
+            case Slots.READY: return "Installed, starts with the next restart";
+            case Slots.INCOMPLETE: return "The update did not finish";
+            case Slots.NOT_STARTED: return "Did not start, the board went back to slot " + s.current;
+            default: return "Not running";
+        }
     }
 
     private TextView text(LinearLayout l, int sp) {
@@ -176,12 +243,13 @@ public class MainActivity extends Activity {
 
     private void check() {
         if (mChecking) return;
-        if (checkSelfPermission(LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED) {     // the user took it away
+        String server = server();
+        if (PackageUrl.repo(server) == null
+                && checkSelfPermission(LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED) {  // the user took it away
             requestPermissions(new String[] {LOCAL_NETWORK}, 1);
             return;
         }
         mUpdate = null;
-        String server = server();
         if (!server.startsWith("http://") && !server.startsWith("https://")) {
             mMessage = server.isEmpty() ? "Enter the address of the OTA server."
                     : "The server address must start with http:// or https://";
@@ -225,12 +293,15 @@ public class MainActivity extends Activity {
         if (u == null) return;
         mMessage = "";
         Log.i(TAG, "install " + u.url + " offset " + u.payloadOffset + " size " + u.payloadSize);
+        SlotStore.installing(this, u);
         try {
             mEngine.applyPayload(u.url, u.payloadOffset, u.payloadSize, u.properties);
         } catch (RuntimeException e) {
             Log.w(TAG, "applyPayload", e);
             mMessage = "The update did not start: " + e.getMessage();
+            SlotStore.failed(this);
         }
+        showSlots();
         show();
     }
 
@@ -253,6 +324,7 @@ public class MainActivity extends Activity {
         mState.setText(s);
         StringBuilder d = new StringBuilder();
         if (mUpdate != null && !done) {
+            if (!mUpdate.android.isEmpty()) d.append("Android ").append(mUpdate.android).append(", ");
             d.append(date(mUpdate.timestamp)).append(", ")
                     .append(Formatter.formatShortFileSize(this, mUpdate.payloadSize));
             if (!mUpdate.notes.isEmpty()) d.append('\n').append(mUpdate.notes);
@@ -275,6 +347,7 @@ public class MainActivity extends Activity {
             case UpdateEngine.ErrorCodeConstants.PAYLOAD_HASH_MISMATCH_ERROR:
             case UpdateEngine.ErrorCodeConstants.PAYLOAD_SIZE_MISMATCH_ERROR:
             case UpdateEngine.ErrorCodeConstants.DOWNLOAD_PAYLOAD_VERIFICATION_ERROR:
+            case 26:        // kDownloadMetadataSignatureMismatch: another key
                 return "The package is damaged or not signed for this device (error " + e + ").";
             case UpdateEngine.ErrorCodeConstants.PAYLOAD_TIMESTAMP_ERROR:
                 return "The package is older than the running build.";

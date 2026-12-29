@@ -1,0 +1,409 @@
+Subject: [PATCH] Auto focus and manual lens position on d9ISP cameras
+
+- d9ISP panel: tab "AF" with auto focus on / off, the lens position (moving it switches to manual; it follows the lens
+  while auto focus works), "Focus now", the focus window, and state / contrast / scans. Seven tabs in a row.
+- Camera2 is the default camera API: the original API has no lens position, so the focus mode "Manual" was missing.
+- Cameras with uncalibrated focus distances (LENS_INFO_FOCUS_DISTANCE_CALIBRATION): the manual focus slider moves the
+  lens in equal steps, and the message shows the lens position in per cent instead of metres.
+- Photos in the continuous mode wait for a scan under way (setting "Optimise focus for": quality by default, time limit
+  3 s instead of 1 s).
+Needs the external camera HAL's focus patch (patches/hardware/interfaces 0007) and the d9isp driver with a lens.
+2026-12-28.
+
+diff -ruN a/app/src/main/java/net/sourceforge/opencamera/cameracontroller/CameraController2.java b/app/src/main/java/net/sourceforge/opencamera/cameracontroller/CameraController2.java
+--- a/app/src/main/java/net/sourceforge/opencamera/cameracontroller/CameraController2.java	2026-12-28 17:45:49.789057636 -0500
++++ b/app/src/main/java/net/sourceforge/opencamera/cameracontroller/CameraController2.java	2026-12-28 17:45:49.793057620 -0500
+@@ -213,7 +213,7 @@
+     private boolean previewIsVideoMode; // whether currently recording video
+     private AutoFocusCallback autofocus_cb;
+     private long autofocus_time_ms = -1; // time we set autofocus_cb to non-null
+-    private static final long autofocus_timeout_c = 1000; // timeout for calling autofocus_cb (applies for both auto and continuous focus)
++    private static final long autofocus_timeout_c = 3000; // AOSP ZynqMP: was 1000, a scan of the d9isp driver takes 2 s; timeout for calling autofocus_cb (applies for both auto and continuous focus)
+     private boolean capture_follows_autofocus_hint;
+     private boolean ready_for_capture;
+     private FaceDetectionListener face_detection_listener;
+@@ -2503,6 +2503,8 @@
+         else {
+             camera_features.minimum_focus_distance = 0.0f;
+         }
++        Integer focus_calibration = characteristics.get(CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION);
++        camera_features.focus_uncalibrated = focus_calibration != null && focus_calibration == CameraMetadata.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_UNCALIBRATED;
+         // save to local fields:
+         this.minimum_focus_distance = camera_features.minimum_focus_distance;
+ 
+diff -ruN a/app/src/main/java/net/sourceforge/opencamera/cameracontroller/CameraController.java b/app/src/main/java/net/sourceforge/opencamera/cameracontroller/CameraController.java
+--- a/app/src/main/java/net/sourceforge/opencamera/cameracontroller/CameraController.java	2026-12-28 17:45:49.789057636 -0500
++++ b/app/src/main/java/net/sourceforge/opencamera/cameracontroller/CameraController.java	2026-12-28 17:45:49.792057624 -0500
+@@ -100,6 +100,7 @@
+         public float [] apertures; // may be null if not supported, else will have at least 2 values
+         public int max_num_focus_areas;
+         public float minimum_focus_distance;
++        public boolean focus_uncalibrated; // focus distances are lens positions, not 1/metres
+         public boolean is_exposure_lock_supported;
+         public boolean is_white_balance_lock_supported;
+         public boolean is_optical_stabilization_supported;
+diff -ruN a/app/src/main/java/net/sourceforge/opencamera/d9isp/IspPanel.java b/app/src/main/java/net/sourceforge/opencamera/d9isp/IspPanel.java
+--- a/app/src/main/java/net/sourceforge/opencamera/d9isp/IspPanel.java	2026-12-28 17:45:49.789057636 -0500
++++ b/app/src/main/java/net/sourceforge/opencamera/d9isp/IspPanel.java	2026-12-28 17:45:49.796057607 -0500
+@@ -4,7 +4,7 @@
+  *
+  * d9ISP panel for Open Camera (AOSP ZynqMP / KV260, 2026-12-17): the live preview on the left with a status line
+  * (fps, AE, AWB, CSI-2 errors), on the right a grid of tabs: Pipeline (bypass switches, Bayer phase, scaler, sizes),
+- * one per ISP block (DPC, LSC, BNR, AWB, AE, CCM with a matrix editor, Gamma, Sharpen), Sensor (exposure through
++ * one per ISP block (DPC, LSC, BNR, AWB, AE, AF with the lens, CCM with a matrix editor, Gamma, Sharpen), Sensor (exposure through
+  * the sensor), Status (every block's counters) and Registers (debuggable builds). The controls are the unified
+  * d9isp kernel driver's V4L2 controls, reached through the vendor.amd.hardware.d9isp HAL
+  * (device/amd/common/shared/d9isp); the panel shows only while the open camera is a d9ISP pipeline.
+@@ -67,24 +67,30 @@
+     private static final String INSTANCE = IIsp.DESCRIPTOR + "/default";
+     private static final int PANEL_DP = 560;
+     private static final int SLIDER_STEPS = 1000;
++    private static final int TAB_COLUMNS = 7;
+ 
+     // d9isp control ids (include/uapi/linux/d9isp.h)
+     private static final int CID_BASE = 0x00980900 + 0x1900;
+     private static final int CID_BAYER = CID_BASE + 0x0f;
++    // focus: V4L2 camera class controls
++    private static final int CID_FOCUS_ABSOLUTE = 0x009a0900 + 10;
++    private static final int CID_FOCUS_AUTO = 0x009a0900 + 12;
++    private static final int CID_AUTO_FOCUS_START = 0x009a0900 + 28;
++    private static final int CID_AUTO_FOCUS_STOP = 0x009a0900 + 29;
+     private static final int CID_CCM_M00 = CID_BASE + 0x61;
+     private static final int[] SENSOR_CIDS = { CID_BASE + 0x46, CID_BASE + 0x47, CID_BASE + 0x48, CID_BASE + 0x49,
+         CID_BASE + 0x45, CID_BASE + 0x50 };     // AE use sensor, use analog gain, manual lines, manual gain, delay, timeout
+ 
+-    private static final String[] TABS = { "Pipeline", "DPC", "LSC", "BNR", "AWB", "AE",
++    private static final String[] TABS = { "Pipeline", "DPC", "LSC", "BNR", "AWB", "AE", "AF",
+         "CCM", "Gamma", "Sharpen", "Sensor", "Status", "Registers" };
+     private static final String[] TITLES = { "Pipeline", "Defect pixel correction", "Lens shading correction",
+-        "Bayer noise reduction", "Auto white balance", "Auto exposure", "Colour correction", "Gamma", "Sharpening",
++        "Bayer noise reduction", "Auto white balance", "Auto exposure", "Auto focus", "Colour correction", "Gamma", "Sharpening",
+         "Sensor exposure", "Status", "Registers" };
+     // register windows in the d9isp_top window (driver d9isp.h)
+     private static final String[] REG_BLOCKS = { "CSI-2 RX", "Info", "DPC", "LSC", "BNR", "AWB", "AE", "Demosaic",
+-        "CCM", "Gamma", "Sharpen", "Writer", "Scaler H", "Scaler V" };
++        "CCM", "Gamma", "Sharpen", "AF", "Writer", "Scaler H", "Scaler V" };
+     private static final int[] REG_BASES = { 0x00000, 0x02000, 0x10000, 0x20000, 0x30000, 0x40000, 0x50000, 0x60000,
+-        0x70000, 0x80000, 0x90000, 0xa0000, 0xc0000, 0xe0000 };
++        0x70000, 0x80000, 0x90000, 0xb0000, 0xa0000, 0xc0000, 0xe0000 };
+ 
+     private static final int ACCENT = 0xFF3D8EDB;
+     private static final int TAB_BG = 0xFF3A3D42;
+@@ -105,7 +111,14 @@
+     private final LinearLayout body;
+     private TextView overlay;                       // status line over the preview
+     private TableLayout statusTable;                // Status tab, while shown
+-    private TextView infoView;                      // Pipeline / Sensor summary, while shown
++    private TextView infoView;                      // Pipeline / Sensor / AF summary, while shown
++    // AF tab, while shown: the slider follows the lens while auto focus moves it
++    private CheckBox autoFocusBox;
++    private View lensRow;
++    private SeekBar lensSlider;
++    private EditText lensValue;
++    private boolean lensTouched;
++    private long lensSetTime;                       // uptime of the last write from this panel
+     private final EditText[] matrix = new EditText[9];
+ 
+     private long lastFrames = -1, lastFramesTime;
+@@ -173,7 +186,7 @@
+         setPadding(pad, pad, pad, pad);
+ 
+         tabGrid = new GridLayout(activity);
+-        tabGrid.setColumnCount(6);
++        tabGrid.setColumnCount(TAB_COLUMNS);
+         for(int i = 0; i < TABS.length; i++) {
+             final int index = i;
+             Button b = new Button(activity);
+@@ -185,7 +198,7 @@
+             b.setMinimumHeight(0);
+             b.setPadding(0, dp(activity, 8), 0, dp(activity, 8));
+             b.setOnClickListener(v -> selectTab(index));
+-            GridLayout.LayoutParams lp = new GridLayout.LayoutParams(GridLayout.spec(i / 6), GridLayout.spec(i % 6, 1f));
++            GridLayout.LayoutParams lp = new GridLayout.LayoutParams(GridLayout.spec(i / TAB_COLUMNS), GridLayout.spec(i % TAB_COLUMNS, 1f));
+             lp.width = 0;
+             lp.setMargins(dp(activity, 2), dp(activity, 2), dp(activity, 2), dp(activity, 2));
+             tabGrid.addView(b, lp);
+@@ -333,6 +346,7 @@
+             fillStatus();
+         if( infoView != null )
+             infoView.setText(infoText(TABS[tab]));
++        followLens();
+     }
+ 
+     private String s(String key) {
+@@ -361,6 +375,19 @@
+             call(c.name, (s, i) -> s.setControl(i, c.id, value), this::reload);
+             return;
+         }
++        if( c.id == CID_FOCUS_ABSOLUTE ) {
++            lensSetTime = android.os.SystemClock.uptimeMillis();
++            // moving the lens by hand ends auto focus
++            IspControl auto = find(CID_FOCUS_AUTO);
++            if( auto != null && auto.value != 0 ) {
++                auto.value = 0;
++                pending.put(auto.id, 0L);
++                if( autoFocusBox != null )
++                    autoFocusBox.setChecked(false);
++                if( lensRow != null )
++                    lensRow.setAlpha(1f);
++            }
++        }
+         pending.put(c.id, value);
+         sendPending();
+     }
+@@ -455,7 +482,7 @@
+                 default:
+                     show = c.block.equals(name) && !sensor;
+             }
+-            if( show )
++            if( show && c.id != CID_AUTO_FOCUS_STOP )
+                 out.add(c);
+         }
+         return out;
+@@ -478,6 +505,11 @@
+         body.removeAllViews();
+         statusTable = null;
+         infoView = null;
++        autoFocusBox = null;
++        lensRow = null;
++        lensSlider = null;
++        lensValue = null;
++        lensTouched = false;
+         String name = TABS[tab];
+         if( pipeline == null )
+             return;
+@@ -490,7 +522,7 @@
+                 break;
+             default: {
+                 LinearLayout sec = section(TITLES[tab]);
+-                if( name.equals("Pipeline") || name.equals("Sensor") )
++                if( name.equals("Pipeline") || name.equals("Sensor") || name.equals("AF") )
+                     sec.addView(info(name));
+                 List<IspControl> list = tabControls(tab);
+                 for(IspControl c : list)
+@@ -523,6 +555,16 @@
+             b.append("input ").append(s("dpc.size")).append("   to the scaler ").append(s("sharp.size")).append('\n');
+             b.append("bypass requested ").append(s("bypass.req")).append(", in effect ").append(s("bypass.active"));
+         }
++        else if( tabName.equals("AF") ) {
++            IspControl lens = find(CID_FOCUS_ABSOLUTE);
++            if( lens == null || !writable(lens) )
++                return "no lens to move on this camera";
++            if( find(CID_FOCUS_AUTO) == null )
++                return "manual focus only: no auto focus block in this bitstream";
++            b.append(s("af.state")).append("   lens ").append(s("af.position")).append(" (").append(lens.minimum).append(" far .. ")
++                .append(lens.maximum).append(" near)\n");
++            b.append("contrast ").append(s("af.contrast")).append("   scans ").append(s("af.scans"));
++        }
+         else {
+             b.append(pipeline.sensor.isEmpty() ? "no sensor bound" : pipeline.sensor).append('\n');
+             b.append("lines ").append(s("ae.lines")).append(" (").append(s("ae.lines.range")).append(")\n");
+@@ -531,13 +573,46 @@
+         return b.toString();
+     }
+ 
++    // AF tab: the slider shows where the lens is (moved by auto focus or by the app's own manual focus slider)
++    private void followLens() {
++        IspControl lens = find(CID_FOCUS_ABSOLUTE);
++        IspControl auto = find(CID_FOCUS_AUTO);
++        String on = status.get("af.auto");
++        if( auto != null && on != null && autoFocusBox != null && !sending && pending.isEmpty()
++            && android.os.SystemClock.uptimeMillis() - lensSetTime >= 1500 && (parse(on) != 0) != (auto.value != 0) ) {
++            auto.value = parse(on) != 0 ? 1 : 0;    // the app changed its focus mode
++            autoFocusBox.setChecked(auto.value != 0);
++            if( lensRow != null )
++                lensRow.setAlpha(auto.value != 0 ? 0.5f : 1f);
++        }
++        if( lensSlider == null || lensTouched || lens == null || lensValue.hasFocus() || sending || !pending.isEmpty()
++            || android.os.SystemClock.uptimeMillis() - lensSetTime < 1500 ) // the status may be older than the write
++            return;
++        long pos = parse(status.get("af.position"));
++        if( pos < lens.minimum || pos > lens.maximum )
++            return;
++        lens.value = pos;
++        long positions = (lens.maximum - lens.minimum) / Math.max(1, lens.step);
++        lensSlider.setProgress(toProgress(lens, Math.max(1, lens.step), positions, lensSlider.getMax(), pos));
++        lensValue.setText(Long.toString(pos));
++    }
++
+     // ---- control rows ----
+ 
++    private static String label(IspControl c) {
++        switch( c.id ) {
++            case CID_FOCUS_AUTO: return "Auto focus";
++            case CID_FOCUS_ABSOLUTE: return "Lens position";
++            case CID_AUTO_FOCUS_START: return "Focus now";
++            default: return c.name;
++        }
++    }
++
+     private View row(IspControl c) {
+         final boolean enabled = writable(c);
+         final boolean inactive = (c.flags & IspControl.FLAG_INACTIVE) != 0;
+         // gamma: "Red Gamma Correction|1->0.1|10->1.0" arrives cut to 31 characters (V4L2 name size)
+-        String label = c.bypass ? c.block + " Bypass" : c.name.contains("|") ? c.name.substring(0, c.name.indexOf('|')) + " (x0.1)" : c.name;
++        String label = c.bypass ? c.block + " Bypass" : c.name.contains("|") ? c.name.substring(0, c.name.indexOf('|')) + " (x0.1)" : label(c);
+         LinearLayout r = new LinearLayout(activity);
+         r.setOrientation(HORIZONTAL);
+         r.setGravity(Gravity.CENTER_VERTICAL);
+@@ -554,7 +629,15 @@
+                 cb.setChecked(c.value != 0);
+                 cb.setEnabled(enabled);
+                 cb.setButtonTintList(ColorStateList.valueOf(ACCENT));
+-                cb.setOnCheckedChangeListener((v, on) -> set(c, on ? 1 : 0, true));
++                cb.setOnCheckedChangeListener((v, on) -> {
++                    if( (c.value != 0) == on ) // set() below unticked "Auto focus"
++                        return;
++                    c.value = on ? 1 : 0;
++                    lensSetTime = android.os.SystemClock.uptimeMillis();
++                    set(c, c.value, true);
++                });
++                if( c.id == CID_FOCUS_AUTO )
++                    autoFocusBox = cb;
+                 r.addView(cb);
+                 break;
+             }
+@@ -627,11 +710,18 @@
+             }
+             @Override
+             public void onStartTrackingTouch(SeekBar s) {
++                lensTouched = c.id == CID_FOCUS_ABSOLUTE;
+             }
+             @Override
+             public void onStopTrackingTouch(SeekBar s) {
++                lensTouched = false;
+             }
+         });
++        if( c.id == CID_FOCUS_ABSOLUTE ) {
++            lensRow = r;
++            lensSlider = sb;
++            lensValue = val;
++        }
+         r.addView(sb, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+ 
+         final Runnable[] apply = new Runnable[1];
+diff -ruN a/app/src/main/java/net/sourceforge/opencamera/MainActivity.java b/app/src/main/java/net/sourceforge/opencamera/MainActivity.java
+--- a/app/src/main/java/net/sourceforge/opencamera/MainActivity.java	2026-12-28 17:45:49.789057636 -0500
++++ b/app/src/main/java/net/sourceforge/opencamera/MainActivity.java	2026-12-28 17:45:49.796057607 -0500
+@@ -5549,6 +5549,12 @@
+ 
+     public void setManualFocusSeekbarProgress(final boolean is_target_distance, float focus_distance) {
+         final SeekBar focusSeekBar = findViewById(is_target_distance ? R.id.focus_bracketing_target_seekbar : R.id.focus_seekbar);
++        if( preview.isFocusUncalibrated() ) {
++            // lens positions: in equal steps
++            focusSeekBar.setMax(1000);
++            focusSeekBar.setProgress((int)(1000 * focus_distance / preview.getMinimumFocusDistance() + 0.5f));
++            return;
++        }
+         ManualSeekbars.setProgressSeekbarScaled(focusSeekBar, 0.0, preview.getMinimumFocusDistance(), focus_distance);
+     }
+ 
+@@ -5576,7 +5582,7 @@
+                     }
+                 }
+                 double frac = progress/(double)focusSeekBar.getMax();
+-                double scaling = ManualSeekbars.seekbarScaling(frac);
++                double scaling = preview.isFocusUncalibrated() ? frac : ManualSeekbars.seekbarScaling(frac);
+                 float focus_distance = (float)(scaling * preview.getMinimumFocusDistance());
+                 preview.setFocusDistance(focus_distance, is_target_distance, true);
+             }
+diff -ruN a/app/src/main/java/net/sourceforge/opencamera/MyApplicationInterface.java b/app/src/main/java/net/sourceforge/opencamera/MyApplicationInterface.java
+--- a/app/src/main/java/net/sourceforge/opencamera/MyApplicationInterface.java	2026-12-28 17:45:49.789057636 -0500
++++ b/app/src/main/java/net/sourceforge/opencamera/MyApplicationInterface.java	2026-12-28 17:45:49.791057628 -0500
+@@ -1927,7 +1927,7 @@
+ 
+     @Override
+     public boolean optimiseFocusForLatency() {
+-        String pref = sharedPreferences.getString(PreferenceKeys.OptimiseFocusPreferenceKey, "preference_photo_optimise_focus_latency");
++        String pref = sharedPreferences.getString(PreferenceKeys.OptimiseFocusPreferenceKey, "preference_photo_optimise_focus_quality"); // AOSP ZynqMP: was latency
+         return pref.equals("preference_photo_optimise_focus_latency") && main_activity.supportsOptimiseFocusLatency();
+     }
+ 
+diff -ruN a/app/src/main/java/net/sourceforge/opencamera/PreferenceKeys.java b/app/src/main/java/net/sourceforge/opencamera/PreferenceKeys.java
+--- a/app/src/main/java/net/sourceforge/opencamera/PreferenceKeys.java	2026-12-28 17:45:49.788057640 -0500
++++ b/app/src/main/java/net/sourceforge/opencamera/PreferenceKeys.java	2026-12-28 17:45:49.790057632 -0500
+@@ -37,7 +37,8 @@
+      */
+     public static final String MagneticAccuracyPreferenceKey = "done_magnetic_accuracy";
+ 
+-    public static final String CameraAPIPreferenceDefault = "preference_camera_api_old";
++    // AOSP ZynqMP (2026-12-28): Camera2, the original API has no lens position. Was: "preference_camera_api_old"
++    public static final String CameraAPIPreferenceDefault = "preference_camera_api_camera2";
+     public static final String CameraAPIPreferenceKey = "preference_camera_api";
+ 
+     private static String getCameraIDKey(int cameraId, String cameraIdSPhysical) {
+diff -ruN a/app/src/main/java/net/sourceforge/opencamera/preview/Preview.java b/app/src/main/java/net/sourceforge/opencamera/preview/Preview.java
+--- a/app/src/main/java/net/sourceforge/opencamera/preview/Preview.java	2026-12-28 17:45:49.789057636 -0500
++++ b/app/src/main/java/net/sourceforge/opencamera/preview/Preview.java	2026-12-28 17:45:49.795057611 -0500
+@@ -289,6 +289,7 @@
+     private final GestureDetector gestureDetector;
+     private final ScaleGestureDetector scaleGestureDetector;
+     private float minimum_focus_distance;
++    private boolean focus_uncalibrated;
+     private boolean touch_was_multitouch;
+     private float touch_orig_x;
+     private float touch_orig_y;
+@@ -1672,6 +1673,7 @@
+         zoom_ratios = null;
+         camera_controller_zoom_ratios = null;
+         minimum_focus_distance = 0.0f;
++        focus_uncalibrated = false;
+         faces_detected = null;
+         supports_face_detection = false;
+         using_face_detection = false;
+@@ -2510,6 +2512,7 @@
+             CameraController.CameraFeatures camera_features = camera_controller.getCameraFeatures();
+ 
+             this.minimum_focus_distance = camera_features.minimum_focus_distance;
++            this.focus_uncalibrated = camera_features.focus_uncalibrated;
+             this.supports_face_detection = camera_features.supports_face_detection;
+             this.photo_sizes = camera_features.picture_sizes;
+             if( test_burst_resolution ) {
+@@ -4603,6 +4606,12 @@
+                     int id = R.string.focus_distance;
+                     if( this.supports_focus_bracketing && applicationInterface.isFocusBracketingPref() )
+                         id = is_target_distance ? R.string.focus_bracketing_target_distance : R.string.focus_bracketing_source_distance;
++                    if( focus_uncalibrated ) {
++                        // not metres: 0 % is the far end of the lens range, 100 % the near end
++                        if( id == R.string.focus_distance )
++                            id = R.string.lens_position;
++                        focus_distance_s = decimal_format_1dp.format(100.0f * new_focus_distance / minimum_focus_distance) + " %";
++                    }
+                     showToast(getResources().getString(id) + " " + focus_distance_s, true);
+                 }
+             }
+@@ -7669,6 +7678,11 @@
+         return this.minimum_focus_distance;
+     }
+ 
++    /** The camera's focus distances are lens positions without a unit. */
++    public boolean isFocusUncalibrated() {
++        return this.focus_uncalibrated;
++    }
++
+     public boolean supportsExposureTime() {
+         if( MyDebug.LOG )
+             Log.d(TAG, "supportsExposureTime");
+diff -ruN a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+--- a/app/src/main/res/values/strings.xml	2026-12-28 17:45:49.790057632 -0500
++++ b/app/src/main/res/values/strings.xml	2026-12-28 17:45:49.790057632 -0500
+@@ -26,6 +26,7 @@
+     <string name="exposure_compensation">Exposure compensation</string>
+     <string name="fps">FPS</string>
+     <string name="focus_distance">Focus distance</string>
++    <string name="lens_position">Lens position</string>
+     <string name="infinite">Infinite</string>
+     <string name="front_camera">Front Camera</string>
+     <string name="back_camera">Back Camera</string>
+diff -ruN a/app/src/main/res/xml/preferences_sub_photo.xml b/app/src/main/res/xml/preferences_sub_photo.xml
+--- a/app/src/main/res/xml/preferences_sub_photo.xml	2026-12-28 17:45:49.790057632 -0500
++++ b/app/src/main/res/xml/preferences_sub_photo.xml	2026-12-28 17:45:49.791057628 -0500
+@@ -16,7 +16,7 @@
+         android:summary="@string/preference_photo_optimise_focus_summary"
+         android:entries="@array/preference_photo_optimise_focus_entries"
+         android:entryValues="@array/preference_photo_optimise_focus_values"
+-        android:defaultValue="preference_photo_optimise_focus_latency"
++        android:defaultValue="preference_photo_optimise_focus_quality"
+         />
+ 
+     <ListPreference

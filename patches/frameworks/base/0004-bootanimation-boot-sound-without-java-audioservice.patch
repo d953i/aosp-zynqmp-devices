@@ -1,4 +1,3 @@
-From: Claude <noreply@anthropic.com>
 Subject: [PATCH] bootanimation: boot sound, also for the stock animation
 
 The stock Android boot animation (no bootanimation.zip) had no sound at all, and zip audio never played at a cold

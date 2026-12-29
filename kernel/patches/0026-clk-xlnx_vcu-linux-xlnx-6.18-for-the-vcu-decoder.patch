@@ -1,4 +1,3 @@
-From: Claude <noreply@anthropic.com>
 Subject: [PATCH] clk: xlnx_vcu: linux-xlnx 6.18 version for AMD's al5d VCU decoder
 
 AMD's VCU decoder driver (Xilinx/vcu-modules al5d + common, added in kernel/files) is a child of the xlnx,vcu

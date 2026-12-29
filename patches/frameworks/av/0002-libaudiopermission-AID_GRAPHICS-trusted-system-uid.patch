@@ -1,4 +1,3 @@
-From: Claude <noreply@anthropic.com>
 Subject: [PATCH] libaudiopermission: AID_GRAPHICS (boot animation) as a trusted system uid
 
 bootanimation runs as AID_GRAPHICS, which has no package. AudioFlinger could not resolve it

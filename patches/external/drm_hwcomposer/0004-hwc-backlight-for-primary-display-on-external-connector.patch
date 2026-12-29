@@ -1,4 +1,3 @@
-From: Claude <noreply@anthropic.com>
 Subject: [PATCH] hwc: backlight for the primary display on an external connector
 
 Backlights were only associated with internal connectors (eDP, LVDS, DSI). A board whose only screen is a

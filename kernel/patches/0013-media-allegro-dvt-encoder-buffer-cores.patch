@@ -1,4 +1,3 @@
-From: Claude <noreply@anthropic.com>
 Subject: [PATCH] media: allegro-dvt: encoder buffer: auto core count, module parameter
 
 AMD's ZCU104 VCU HDMI ROI TRD (2020.2) VCU has an encoder buffer (1285 KB URAM) and "number of encoder cores" 0

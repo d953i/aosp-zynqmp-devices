@@ -39,6 +39,34 @@ command -v ninja > /dev/null || { echo "need ninja: a17_1_host_setup.sh"; exit 1
 mkdir -p $AOSP/vendor/amd
 cp -rf $TOP/vendor/amd/. $AOSP/vendor/amd/
 
+# Own key for updates over the network (2026-12-28): OTA_KEY = path without .pk8 / .x509.pem, outside this repository.
+# Only the certificate goes into the tree and the image; without a key the updates are signed with AOSP's test key.
+OTA_KEY=${OTA_KEY:-$HOME/.android-certs/ota}
+if [ -f $OTA_KEY.x509.pem ]; then
+    mkdir -p $AOSP/device/amd/common/security
+    cp -f $OTA_KEY.x509.pem $AOSP/device/amd/common/security/ota.x509.pem || exit 1
+    echo "updates: this image accepts only packages signed with $OTA_KEY"
+else
+    rm -f $AOSP/device/amd/common/security/ota.x509.pem      # of an earlier run with a key
+    echo "updates: no key $OTA_KEY, AOSP's public test key is used"
+fi
+# OTA_SERVER = the address the OTAUpdate app starts with (2026-12-28). For the prebuilt images of the public releases it is the
+# ota/ folder of the repository on GitHub; these need the own key. Without it: the overlay in this repository, if any.
+OV=$AOSP/device/amd/common/overlay_ota/device/amd/common/shared/apps/updater/res/values/config.xml
+if [ -n "$OTA_SERVER" ]; then
+    case $OTA_SERVER in
+        *[!A-Za-z0-9:/._-]*) echo "OTA_SERVER: bad address $OTA_SERVER"; exit 1 ;;
+        https://raw.githubusercontent.com/*)
+            [ -f $OTA_KEY.x509.pem ] || { echo "OTA_SERVER on GitHub needs an own key ($OTA_KEY)"; exit 1; } ;;
+    esac
+    mkdir -p $(dirname $OV)
+    printf '%s\n' '<?xml version="1.0" encoding="utf-8"?>' '<!-- made by a17_3_prep_device.sh -->' '<resources>' \
+        "    <string name=\"config_ota_server\" translatable=\"false\">$OTA_SERVER</string>" '</resources>' > $OV || exit 1
+    echo "updates: the OTAUpdate app looks at $OTA_SERVER"
+elif grep -qs "made by a17_3_prep_device.sh" $OV; then
+    rm -f $OV      # of an earlier run with OTA_SERVER
+fi
+
 # Video demo (Next Player + two clips, device/amd/common/shared/media/demo_video/README.md): the APK is in prebuilt/;
 # if it is missing or differs from prebuilt/fetch.list, it is downloaded once (cache) and checked against the list.
 # DEMO_VIDEO=0: no demo, its directory leaves the tree (Soong would stop at the missing APK).

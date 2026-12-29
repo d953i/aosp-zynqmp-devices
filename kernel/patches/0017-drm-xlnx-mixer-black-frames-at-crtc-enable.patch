@@ -1,4 +1,3 @@
-From: Claude <noreply@anthropic.com>
 Subject: [PATCH] drm: xlnx_pl: mixer: black master frames from CRTC enable
 
 Follow-up to 0016: the composer enabled the CRTC without reaching the primary plane path, so the black master

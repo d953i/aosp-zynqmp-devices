@@ -1,4 +1,3 @@
-From: Claude <noreply@anthropic.com>
 Subject: [PATCH] dma-buf: sw_sync: also a /dev/sw_sync misc device
 
 sw_sync timelines are only reachable through debugfs (<debugfs>/sync/sw_sync), which Android does not mount for

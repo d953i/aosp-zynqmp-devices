@@ -1,4 +1,3 @@
-From: Claude <noreply@anthropic.com>
 Subject: [PATCH] Launcher3: less taskbar work while the notification shade moves
 
 On the home screen the taskbar drew its whole window 38 times while the notification shade opened and 23 times while it

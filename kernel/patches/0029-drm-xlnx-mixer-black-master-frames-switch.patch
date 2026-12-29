@@ -1,4 +1,3 @@
-From: Claude <noreply@anthropic.com>
 Subject: [PATCH] drm: xlnx_pl: mixer: black master frames behind a run-time switch
 
 Patches 0016/0017 (black frames streamed into the TRD's master layer through v_frmbuf_rd) hard-locked the CPU on

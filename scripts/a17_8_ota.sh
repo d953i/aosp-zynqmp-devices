@@ -3,13 +3,16 @@
 # SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
 # OTA update for boards that already run this target: a17_8_ota.sh [target, default zcu104] [notes]
 # Steps 3 and 4 as for an image, then this instead of step 6 (it runs step 6 with "otapackage"):
-#   1. builds with a build number of its own (date and time, UTC): the Updater app compares the build times
+#   1. builds with a build number of its own (date and time, UTC): the OTAUpdate app compares the build times
 #   2. makes the signed full A/B package (boot, vendor_boot, system, vendor, system_ext, product; not BOOT.BIN)
 #   3. publishes it in $OTA_ROOT/<target>/<PL design>/ (ota/ota_publish.py), where ota/ota_server.py hands it out
-# On the board: Updater app > Check for updates > Install > Restart now.
+# On the board: OTAUpdate app > Check for updates > Install > Restart now.
 # The PL design is the one of the build (vendor/amd/<board>/kernel/pl.mk, step 4), named as the boot firmware does
 # (ro.boot.amd_pl): a board with another bitstream does not see the package. BOOT.BIN is not part of an update: after
 # changes to the boot firmware or the bitstream write it first (README, "Updates").
+# Signed with the own key if there is one (OTA_KEY, default ~/.android-certs/ota, as in step 3), else with AOSP's test key.
+# OTA_KEY=test: signs with the test key, for boards whose running image does not know the own key yet.
+# For a public release on GitHub continue with ota/ota_github.py.
 # Env: AOSP (default ~/aosp17_zynqmp), OTA_ROOT (default ~/ota_zynqmp), OTA_KEEP (packages kept, default 2), JOBS
 # Needs about 6 GB free. Log: out_amd_<target>/a17_build.log (step 6), a17_ota.log; last line OTA_RC=<rc>.
 
@@ -38,11 +41,28 @@ export BUILD_DATETIME=$(date +%s)
 [ ! -d $T/soong/.intermediates ] || find $T/soong/.intermediates/build/soong $T/soong/.intermediates/build/make \
     -name '*build.prop' -type f -delete 2>/dev/null
 
+# the key the image was prepared with (step 3): the certificate in the tree has to belong to it
+CERT=$AOSP/device/amd/common/security/ota.x509.pem
+OTA_KEY=${OTA_KEY:-$HOME/.android-certs/ota}
+unset A17_OTA_KEY
+if [ "$OTA_KEY" = test ]; then
+    echo "signed with AOSP's test key (OTA_KEY=test)"
+elif [ -f $OTA_KEY.pk8 ]; then
+    cmp -s $OTA_KEY.x509.pem $CERT || fail "the tree does not have the certificate of $OTA_KEY: run a17_3_prep_device.sh"
+    export A17_OTA_KEY=$OTA_KEY
+    echo "signed with $OTA_KEY"
+elif [ -f $CERT ]; then
+    fail "the image accepts only its own key, and $OTA_KEY.pk8 is not there"
+else
+    echo "signed with AOSP's test key"
+fi
+
 $SRC/a17_6_build.sh $PRODUCT cp4a userdebug otapackage || fail "build failed"
 ZIP=$P/$PRODUCT-ota.zip
 [ -f $ZIP ] || fail "no $ZIP"
-grep -h "^ro.build.\(version.incremental\|date.utc\)=" $P/system/build.prop
-python3 $SRC/ota/ota_publish.py $ZIP --product $PRODUCT --pl $PL --version $BUILD_NUMBER --notes "$NOTES" \
+grep -h "^ro.build.\(version.incremental\|version.release_or_preview_display\|date.utc\)=" $P/system/build.prop
+ANDROID=$(sed -n 's/^ro.build.version.release_or_preview_display=//p' $P/system/build.prop)
+python3 $SRC/ota/ota_publish.py $ZIP --product $PRODUCT --pl $PL --version $BUILD_NUMBER --android "$ANDROID" --notes "$NOTES" \
     --root $OTA_ROOT --keep ${OTA_KEEP:-2} || fail "not published"
 rm -f $ZIP      # published: a second copy only takes space
 echo OTA_RC=0

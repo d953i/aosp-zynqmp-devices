@@ -1,4 +1,3 @@
-From: Claude <noreply@anthropic.com>
 Subject: [PATCH] media: vcu-al5d: reject dma-bufs the VCU cannot address
 
 The VCU has no IOMMU and gets one bus address per buffer, but the driver took the first scatter-gather entry of an

@@ -1,0 +1,516 @@
+Subject: [PATCH] camera: external camera HAL: focus of cameras with a lens motor (d9isp)
+
+The HAL faked auto focus (AF_MODE_AUTO, focused at once) and had no focus distance. With a d9isp video node that has a
+lens behind V4L2_CID_FOCUS_ABSOLUTE, ExternalCameraFocus.h maps the Camera2 focus settings to the driver's controls:
+AF_MODE_OFF with android.lens.focusDistance (0 = far end .. 10 = near end of the lens range, uncalibrated), and with
+the d9isp_af block in the bitstream AF_MODE_AUTO (a scan for each trigger), CONTINUOUS_PICTURE / _VIDEO (the trigger
+locks the lens, V4L2_CID_3A_LOCK) and one AF region (the driver's focus window). AF state, lens state and focus
+distance in the results are the driver's. Default requests: continuous focus. Other cameras: unchanged. Test on the
+host: patches/hardware/interfaces/tests/external_camera_focus_test.cpp. AMD KV260, 2026-12-28. Added by
+_configs_zynqmp_aosp17 patches/hardware/interfaces (a17_3_prep_device.sh).
+
+diff -ruN a/camera/device/default/ExternalCameraDevice.cpp b/camera/device/default/ExternalCameraDevice.cpp
+--- a/camera/device/default/ExternalCameraDevice.cpp	2026-12-28 17:45:49.817057520 -0500
++++ b/camera/device/default/ExternalCameraDevice.cpp	2026-12-28 17:45:49.818057516 -0500
+@@ -595,7 +595,7 @@
+ }
+ 
+ status_t ExternalCameraDevice::initCameraControlsCharsKeys(
+-        int, ::android::hardware::camera::common::V1_0::helper::CameraMetadata* metadata) {
++        int fd, ::android::hardware::camera::common::V1_0::helper::CameraMetadata* metadata) {
+     // android.sensor.info.sensitivityRange   -> V4L2_CID_ISO_SENSITIVITY
+     // android.sensor.info.exposureTimeRange  -> V4L2_CID_EXPOSURE_ABSOLUTE
+     // android.sensor.info.maxFrameDuration   -> TBD
+@@ -617,6 +617,40 @@
+     const uint8_t afAvailableModes[] = {ANDROID_CONTROL_AF_MODE_AUTO, ANDROID_CONTROL_AF_MODE_OFF};
+     UPDATE(ANDROID_CONTROL_AF_AVAILABLE_MODES, afAvailableModes, ARRAY_SIZE(afAvailableModes));
+ 
++    // A lens that can be moved (ExternalCameraFocus.h): manual focus, and with an auto focus in the ISP the real AF
++    // modes and a focus region instead of the faked AF_MODE_AUTO
++    if (auto focus = ExternalCameraFocus::create(fd)) {
++        const float minFocusDistance = ExternalCameraFocus::kMinFocusDistance;
++        UPDATE(ANDROID_LENS_INFO_MINIMUM_FOCUS_DISTANCE, &minFocusDistance, 1);
++        if (focus->hasAuto()) {
++            const uint8_t afModes[] = {ANDROID_CONTROL_AF_MODE_OFF, ANDROID_CONTROL_AF_MODE_AUTO,
++                                       ANDROID_CONTROL_AF_MODE_CONTINUOUS_VIDEO,
++                                       ANDROID_CONTROL_AF_MODE_CONTINUOUS_PICTURE};
++            UPDATE(ANDROID_CONTROL_AF_AVAILABLE_MODES, afModes, ARRAY_SIZE(afModes));
++        }
++        if (focus->hasWindow()) {
++            const int32_t maxRegions[] = {/*AE*/ 0, /*AWB*/ 0, /*AF*/ 1};
++            UPDATE(ANDROID_CONTROL_MAX_REGIONS, maxRegions, ARRAY_SIZE(maxRegions));
++        }
++        // the key lists of initDefaultCharsKeys
++        auto addKeys = [metadata](uint32_t list, std::vector<int32_t> keys) {
++            camera_metadata_entry entry = metadata->find(list);
++            keys.insert(keys.begin(), entry.data.i32, entry.data.i32 + entry.count);
++            return metadata->update(list, keys.data(), keys.size());
++        };
++        std::vector<int32_t> requestKeys = {ANDROID_LENS_FOCUS_DISTANCE};
++        if (focus->hasWindow()) requestKeys.push_back(ANDROID_CONTROL_AF_REGIONS);
++        std::vector<int32_t> resultKeys = requestKeys;
++        resultKeys.push_back(ANDROID_LENS_STATE);
++        if (addKeys(ANDROID_REQUEST_AVAILABLE_REQUEST_KEYS, requestKeys) ||
++            addKeys(ANDROID_REQUEST_AVAILABLE_RESULT_KEYS, resultKeys) ||
++            addKeys(ANDROID_REQUEST_AVAILABLE_CHARACTERISTICS_KEYS,
++                    {ANDROID_LENS_INFO_MINIMUM_FOCUS_DISTANCE})) {
++            ALOGE("%s: adding the focus keys failed!", __FUNCTION__);
++            return -EINVAL;
++        }
++    }
++
+     // TODO: V4L2_CID_SCENE_MODE
+     const uint8_t availableSceneMode = ANDROID_CONTROL_SCENE_MODE_DISABLED;
+     UPDATE(ANDROID_CONTROL_AVAILABLE_SCENE_MODES, &availableSceneMode, 1);
+diff -ruN a/camera/device/default/ExternalCameraDeviceSession.cpp b/camera/device/default/ExternalCameraDeviceSession.cpp
+--- a/camera/device/default/ExternalCameraDeviceSession.cpp	2026-12-28 17:45:49.817057520 -0500
++++ b/camera/device/default/ExternalCameraDeviceSession.cpp	2026-12-28 17:45:49.819057512 -0500
+@@ -175,6 +175,8 @@
+         }
+     }
+ 
++    mFocus = ExternalCameraFocus::create(mV4l2Fd.get());
++
+     initOutputThread();
+     if (mOutputThread == nullptr) {
+         ALOGE("%s: init OutputThread failed!", __FUNCTION__);
+@@ -602,6 +604,10 @@
+         }
+     }
+ 
++    if (mFocus && rawSettings != nullptr) {
++        requestFocusLocked();
++    }
++
+     nsecs_t shutterTs = 0;
+     std::unique_ptr<V4L2Frame> frameIn = dequeueV4l2FrameLocked(&shutterTs);
+     if (frameIn == nullptr) {
+@@ -612,6 +618,12 @@
+     std::shared_ptr<HalRequest> halReq = std::make_shared<HalRequest>();
+     halReq->frameNumber = request.frameNumber;
+     halReq->setting = mLatestReqSetting;
++    if (mFocus) {
++        const ExternalCameraFocus::Result focus = mFocus->result();
++        halReq->setting.update(ANDROID_CONTROL_AF_STATE, &focus.afState, 1);
++        halReq->setting.update(ANDROID_LENS_STATE, &focus.lensState, 1);
++        halReq->setting.update(ANDROID_LENS_FOCUS_DISTANCE, &focus.distance, 1);
++    }
+     halReq->frameIn = std::move(frameIn);
+     halReq->shutterTs = shutterTs;
+     halReq->buffers.resize(numOutputBufs);
+@@ -880,8 +892,17 @@
+     const uint8_t aePrecaptureTrigger = ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER_IDLE;
+     UPDATE(md, ANDROID_CONTROL_AE_PRECAPTURE_TRIGGER, &aePrecaptureTrigger, 1);
+ 
+-    const uint8_t afMode = ANDROID_CONTROL_AF_MODE_AUTO;
++    const bool continuousAf = mFocus && mFocus->hasAuto();  // CONTINUOUS_VIDEO in the video templates below
++    const uint8_t afMode = continuousAf ? ANDROID_CONTROL_AF_MODE_CONTINUOUS_PICTURE : ANDROID_CONTROL_AF_MODE_AUTO;
+     UPDATE(md, ANDROID_CONTROL_AF_MODE, &afMode, 1);
++    if (mFocus) {
++        const float focusDistance = 0.0f;
++        UPDATE(md, ANDROID_LENS_FOCUS_DISTANCE, &focusDistance, 1);
++        if (mFocus->hasWindow()) {
++            const int32_t afRegion[5] = {0, 0, 0, 0, 0};
++            UPDATE(md, ANDROID_CONTROL_AF_REGIONS, afRegion, 5);
++        }
++    }
+ 
+     const uint8_t afTrigger = ANDROID_CONTROL_AF_TRIGGER_IDLE;
+     UPDATE(md, ANDROID_CONTROL_AF_TRIGGER, &afTrigger, 1);
+@@ -969,6 +990,10 @@
+                 continue;
+         }
+         UPDATE(mdCopy, ANDROID_CONTROL_CAPTURE_INTENT, &intent, 1);
++        if (continuousAf && (type == RequestTemplate::VIDEO_RECORD || type == RequestTemplate::VIDEO_SNAPSHOT)) {
++            const uint8_t videoAfMode = ANDROID_CONTROL_AF_MODE_CONTINUOUS_VIDEO;
++            UPDATE(mdCopy, ANDROID_CONTROL_AF_MODE, &videoAfMode, 1);
++        }
+         camera_metadata_t* mdPtr = mdCopy.release();
+         uint8_t* rawMd = reinterpret_cast<uint8_t*>(mdPtr);
+         CameraMetadata aidlMd;
+@@ -979,8 +1004,42 @@
+     return OK;
+ }
+ 
++// the focus settings of mLatestReqSetting to the driver; mLock held
++void ExternalCameraDeviceSession::requestFocusLocked() {
++    ExternalCameraFocus::Request r;
++    camera_metadata_entry e = mLatestReqSetting.find(ANDROID_CONTROL_AF_MODE);
++    if (e.count == 1) r.mode = e.data.u8[0];
++    e = mLatestReqSetting.find(ANDROID_CONTROL_MODE);
++    if (e.count == 1 && e.data.u8[0] == ANDROID_CONTROL_MODE_OFF) r.mode = ANDROID_CONTROL_AF_MODE_OFF;
++    e = mLatestReqSetting.find(ANDROID_CONTROL_AF_TRIGGER);
++    if (e.count == 1) r.trigger = e.data.u8[0];
++    e = mLatestReqSetting.find(ANDROID_LENS_FOCUS_DISTANCE);
++    if (e.count == 1) {
++        r.hasDistance = true;
++        r.distance = e.data.f[0];
++    }
++    e = mLatestReqSetting.find(ANDROID_CONTROL_AF_REGIONS);
++    if (e.count >= 5) std::copy(e.data.i32, e.data.i32 + 5, r.region);
++    camera_metadata_ro_entry array =
++            mCameraCharacteristics.find(ANDROID_SENSOR_INFO_ACTIVE_ARRAY_SIZE);
++    if (array.count == 4) {
++        r.arrayWidth = array.data.i32[2];
++        r.arrayHeight = array.data.i32[3];
++    }
++    r.frameWidth = mV4l2StreamingFmt.width;
++    r.frameHeight = mV4l2StreamingFmt.height;
++    mFocus->request(r);
++}
++
+ status_t ExternalCameraDeviceSession::fillCaptureResult(common::V1_0::helper::CameraMetadata& md,
+                                                         nsecs_t timestamp) {
++    if (mFocus) {
++        // AF state, lens state and focus distance are the driver's (processOneCaptureRequest)
++        camera_metadata_ro_entry array =
++                mCameraCharacteristics.find(ANDROID_SENSOR_INFO_ACTIVE_ARRAY_SIZE);
++        return fillCaptureResultCommon(md, timestamp, array);
++    }
++
+     bool afTrigger = false;
+     {
+         std::lock_guard<std::mutex> lk(mAfTriggerLock);
+diff -ruN a/camera/device/default/ExternalCameraDeviceSession.h b/camera/device/default/ExternalCameraDeviceSession.h
+--- a/camera/device/default/ExternalCameraDeviceSession.h	2026-12-28 17:45:49.818057516 -0500
++++ b/camera/device/default/ExternalCameraDeviceSession.h	2026-12-28 17:45:49.819057512 -0500
+@@ -17,6 +17,7 @@
+ #ifndef HARDWARE_INTERFACES_CAMERA_DEVICE_DEFAULT_EXTERNALCAMERADEVICESESSION_H_
+ #define HARDWARE_INTERFACES_CAMERA_DEVICE_DEFAULT_EXTERNALCAMERADEVICESESSION_H_
+ 
++#include <ExternalCameraFocus.h>
+ #include <ExternalCameraUtils.h>
+ #include <SimpleThread.h>
+ #include <aidl/android/hardware/camera/common/Status.h>
+@@ -256,6 +257,8 @@
+     status_t initDefaultRequests();
+ 
+     status_t fillCaptureResult(common::V1_0::helper::CameraMetadata& md, nsecs_t timestamp);
++
++    void requestFocusLocked();
+     int configureV4l2StreamLocked(const SupportedV4L2Format& fmt, double fps = 0.0);
+     Status selectV4L2Format(const StreamConfiguration& config, SupportedV4L2Format* outFmt);
+     int v4l2StreamOffLocked();
+@@ -364,6 +367,9 @@
+     // Protect mCirculatingBuffers, must not lock mLock after acquiring this lock
+     mutable Mutex mCbsLock;
+ 
++    // the lens of the camera, if it has one (else the AF state is faked). Set in initialize(), used under mLock
++    std::unique_ptr<ExternalCameraFocus> mFocus;
++
+     std::mutex mAfTriggerLock;  // protect mAfTrigger
+     bool mAfTrigger = false;
+ 
+diff -ruN a/camera/device/default/ExternalCameraFocus.h b/camera/device/default/ExternalCameraFocus.h
+--- a/camera/device/default/ExternalCameraFocus.h	1969-12-31 19:00:00.000000000 -0500
++++ b/camera/device/default/ExternalCameraFocus.h	2026-12-28 17:45:49.818057516 -0500
+@@ -0,0 +1,309 @@
++/*
++ * Copyright (C) 2026 Dmitriy Ivashin
++ * SPDX-License-Identifier: Apache-2.0
++ *
++ * Focus for the external camera HAL: a camera whose V4L2 video node has a focus motor and an auto focus of its own
++ * (driver "d9isp"). The Camera2 focus modes, trigger, regions and distance become V4L2 controls, and the driver's
++ * auto focus status becomes android.control.afState.
++ *
++ *   AF mode OFF                  FOCUS_AUTO 0, FOCUS_ABSOLUTE from android.lens.focusDistance
++ *   AF mode AUTO                 FOCUS_AUTO 0, a single scan (AUTO_FOCUS_START) for each trigger
++ *   AF mode CONTINUOUS_*         FOCUS_AUTO 1; the trigger locks the lens (3A_LOCK)
++ *   AF regions                   the driver's focus window
++ *
++ * Focus distance: the lens is not calibrated (android.lens.info.focusDistanceCalibration UNCALIBRATED), so the
++ * driver's range maps to 0 (far end) .. kMinFocusDistance (near end) in equal steps.
++ * No Android dependency besides the metadata enums, so that it runs in a test on the host.
++ */
++
++#ifndef HARDWARE_INTERFACES_CAMERA_DEVICE_DEFAULT_EXTERNALCAMERAFOCUS_H_
++#define HARDWARE_INTERFACES_CAMERA_DEVICE_DEFAULT_EXTERNALCAMERAFOCUS_H_
++
++#include <errno.h>
++#include <linux/videodev2.h>
++#include <string.h>
++#include <sys/ioctl.h>
++#include <system/camera_metadata.h>
++
++#include <algorithm>
++#include <cmath>
++#include <functional>
++#include <initializer_list>
++#include <memory>
++#include <utility>
++
++namespace android {
++namespace hardware {
++namespace camera {
++namespace device {
++namespace implementation {
++
++class ExternalCameraFocus {
++  public:
++    using Ioctl = std::function<int(unsigned long, void*)>;
++
++    static constexpr float kMinFocusDistance = 10.0f;
++    // include/uapi/linux/d9isp.h: focus window, per cent of the frame
++    static constexpr uint32_t kCidWindowSize = V4L2_CID_USER_BASE + 0x1980;
++    static constexpr uint32_t kCidWindowX = V4L2_CID_USER_BASE + 0x1981;
++    static constexpr uint32_t kCidWindowY = V4L2_CID_USER_BASE + 0x1982;
++    static constexpr int kWindowDefault = 50;  // size and centre without a region
++    static constexpr int kWindowMin = 20;      // smaller ones hold too little detail
++
++    struct Request {
++        uint8_t mode = ANDROID_CONTROL_AF_MODE_AUTO;
++        uint8_t trigger = ANDROID_CONTROL_AF_TRIGGER_IDLE;
++        bool hasDistance = false;
++        float distance = 0.0f;
++        int32_t region[5] = {0, 0, 0, 0, 0};  // android.control.afRegions: x0, y0, x1, y1, weight (0: none)
++        int32_t arrayWidth = 0, arrayHeight = 0;  // active array, the regions' coordinates
++        int32_t frameWidth = 0, frameHeight = 0;  // V4L2 frame
++    };
++
++    struct Result {
++        uint8_t afState = ANDROID_CONTROL_AF_STATE_INACTIVE;
++        uint8_t lensState = ANDROID_LENS_STATE_STATIONARY;
++        float distance = 0.0f;
++    };
++
++    // -> nullptr: a camera without a lens to move (or another driver)
++    static std::unique_ptr<ExternalCameraFocus> create(int fd) {
++        return create([fd](unsigned long req, void* arg) {
++            int r;
++            do {
++                r = ioctl(fd, req, arg);
++            } while (r < 0 && errno == EINTR);
++            return r;
++        });
++    }
++
++    static std::unique_ptr<ExternalCameraFocus> create(Ioctl io) {
++        v4l2_capability cap;
++        memset(&cap, 0, sizeof(cap));
++        if (io(VIDIOC_QUERYCAP, &cap) < 0 ||
++            strncmp(reinterpret_cast<const char*>(cap.driver), "d9isp", sizeof(cap.driver)) != 0) {
++            return nullptr;
++        }
++        std::unique_ptr<ExternalCameraFocus> f(new ExternalCameraFocus(std::move(io)));
++        v4l2_queryctrl q;
++        // grabbed: no lens behind the control
++        if (!f->query(V4L2_CID_FOCUS_ABSOLUTE, &q) || q.maximum <= q.minimum) return nullptr;
++        f->mMin = q.minimum;
++        f->mMax = q.maximum;
++        f->mAuto = f->query(V4L2_CID_FOCUS_AUTO, &q) && f->query(V4L2_CID_AUTO_FOCUS_START, &q);
++        f->mCanLock = f->mAuto && f->query(V4L2_CID_3A_LOCK, &q) && (q.maximum & V4L2_LOCK_FOCUS);
++        f->mWindow = f->mAuto && f->query(kCidWindowSize, &q);
++        return f;
++    }
++
++    // false: the lens can only be set by hand (no auto focus in the ISP)
++    bool hasAuto() const { return mAuto; }
++    bool hasWindow() const { return mWindow; }
++
++    // the focus settings of a capture request that brings new settings, while the camera streams
++    void request(const Request& r) {
++        const bool newMode = r.mode != mMode;
++        if (mAuto) setWindow(r);
++        if (newMode) {
++            mMode = r.mode;
++            mScan = Scan::NONE;
++            lock(false);
++            mRestart = false;
++            if (mAuto && mMode != ANDROID_CONTROL_AF_MODE_OFF) {
++                set({{V4L2_CID_FOCUS_AUTO, continuous() ? 1 : 0}});
++            }
++        }
++        if (mMode == ANDROID_CONTROL_AF_MODE_OFF) {
++            if (r.hasDistance && (newMode || r.distance != mDistance)) {
++                mDistance = r.distance;
++                if (mAuto) {
++                    set({{V4L2_CID_FOCUS_AUTO, 0}, {V4L2_CID_FOCUS_ABSOLUTE, toPosition(mDistance)}});
++                } else {
++                    set({{V4L2_CID_FOCUS_ABSOLUTE, toPosition(mDistance)}});
++                }
++            } else if (newMode && mAuto) {
++                set({{V4L2_CID_FOCUS_AUTO, 0}});  // hold
++            }
++            return;
++        }
++        if (r.trigger == ANDROID_CONTROL_AF_TRIGGER_START) {
++            start();
++        } else if (r.trigger == ANDROID_CONTROL_AF_TRIGGER_CANCEL) {
++            cancel();
++        }
++    }
++
++    // state for the result of the latest request
++    Result result() {
++        Result res;
++        int32_t v[2] = {0, 0};  // position, status
++        const int n = mAuto ? 2 : 1;
++        v4l2_ext_control c[2];
++        memset(c, 0, sizeof(c));
++        c[0].id = V4L2_CID_FOCUS_ABSOLUTE;
++        c[1].id = V4L2_CID_AUTO_FOCUS_STATUS;
++        v4l2_ext_controls cs;
++        memset(&cs, 0, sizeof(cs));
++        cs.which = V4L2_CTRL_WHICH_CUR_VAL;
++        cs.count = n;
++        cs.controls = c;
++        if (mIo(VIDIOC_G_EXT_CTRLS, &cs) == 0) {
++            v[0] = c[0].value;
++            v[1] = n == 2 ? c[1].value : 0;
++        } else {
++            v[0] = mMin;
++        }
++        const bool busy = v[1] & V4L2_AUTO_FOCUS_STATUS_BUSY;
++        const bool reached = !busy && (v[1] & V4L2_AUTO_FOCUS_STATUS_REACHED);
++        const bool failed = !busy && (v[1] & V4L2_AUTO_FOCUS_STATUS_FAILED);
++
++        // the request's own number while the lens is where it asked for
++        res.distance = mMode == ANDROID_CONTROL_AF_MODE_OFF && toPosition(mDistance) == v[0] ? clampDistance(mDistance)
++                                                                                             : toDistance(v[0]);
++        res.lensState = busy ? ANDROID_LENS_STATE_MOVING : ANDROID_LENS_STATE_STATIONARY;
++
++        if (mMode == ANDROID_CONTROL_AF_MODE_OFF) return res;
++        if (mScan == Scan::RUNNING && !busy) mScan = reached ? Scan::FOCUSED : Scan::NOT_FOCUSED;
++        switch (mScan) {
++            case Scan::RUNNING:
++                res.afState = continuous() ? ANDROID_CONTROL_AF_STATE_PASSIVE_SCAN : ANDROID_CONTROL_AF_STATE_ACTIVE_SCAN;
++                break;
++            case Scan::FOCUSED:
++                res.afState = ANDROID_CONTROL_AF_STATE_FOCUSED_LOCKED;
++                break;
++            case Scan::NOT_FOCUSED:
++                res.afState = ANDROID_CONTROL_AF_STATE_NOT_FOCUSED_LOCKED;
++                break;
++            case Scan::NONE:
++                if (continuous()) {
++                    res.afState = busy       ? ANDROID_CONTROL_AF_STATE_PASSIVE_SCAN
++                                  : reached  ? ANDROID_CONTROL_AF_STATE_PASSIVE_FOCUSED
++                                  : failed   ? ANDROID_CONTROL_AF_STATE_PASSIVE_UNFOCUSED
++                                             : ANDROID_CONTROL_AF_STATE_INACTIVE;
++                }
++                break;
++        }
++        return res;
++    }
++
++    int32_t toPosition(float d) const {
++        return mMin + static_cast<int32_t>(std::lround(clampDistance(d) / kMinFocusDistance * (mMax - mMin)));
++    }
++    float toDistance(int32_t pos) const {
++        return clampDistance(kMinFocusDistance * (pos - mMin) / (mMax - mMin));
++    }
++
++  private:
++    // of the last trigger: a scan for it, or in the continuous modes the lock
++    enum class Scan { NONE, RUNNING, FOCUSED, NOT_FOCUSED };
++
++    explicit ExternalCameraFocus(Ioctl io) : mIo(std::move(io)) {}
++
++    static float clampDistance(float d) { return d > 0.0f ? std::min(d, kMinFocusDistance) : 0.0f; }  // NaN: 0
++
++    bool continuous() const {
++        return mAuto && (mMode == ANDROID_CONTROL_AF_MODE_CONTINUOUS_PICTURE ||
++                         mMode == ANDROID_CONTROL_AF_MODE_CONTINUOUS_VIDEO);
++    }
++
++    bool query(uint32_t id, v4l2_queryctrl* q) {
++        memset(q, 0, sizeof(*q));
++        q->id = id;
++        return mIo(VIDIOC_QUERYCTRL, q) == 0 && !(q->flags & (V4L2_CTRL_FLAG_DISABLED | V4L2_CTRL_FLAG_GRABBED));
++    }
++
++    // in one call: the driver takes them as one change
++    bool set(std::initializer_list<std::pair<uint32_t, int32_t>> values) {
++        v4l2_ext_control c[3];
++        memset(c, 0, sizeof(c));
++        unsigned n = 0;
++        for (const auto& [id, value] : values) {
++            c[n].id = id;
++            c[n++].value = value;
++        }
++        v4l2_ext_controls cs;
++        memset(&cs, 0, sizeof(cs));
++        cs.which = V4L2_CTRL_WHICH_CUR_VAL;
++        cs.count = n;
++        cs.controls = c;
++        return mIo(VIDIOC_S_EXT_CTRLS, &cs) == 0;
++    }
++
++    void lock(bool on) {
++        if (!mCanLock || on == mLocked) return;
++        if (set({{V4L2_CID_3A_LOCK, on ? V4L2_LOCK_FOCUS : 0}})) mLocked = on;
++    }
++
++    void start() {
++        if (!mAuto) {  // nothing to wait for
++            mScan = Scan::FOCUSED;
++            return;
++        }
++        if (!continuous()) {
++            if (mScan != Scan::RUNNING) {
++                mScan = set({{V4L2_CID_AUTO_FOCUS_START, 0}}) ? Scan::RUNNING : Scan::NOT_FOCUSED;
++            }
++            return;
++        }
++        if (mScan != Scan::NONE) return;
++        // PICTURE: a scan under way ends first. VIDEO: locked at once, wherever the lens is
++        lock(true);
++        mScan = Scan::RUNNING;
++        if (mMode == ANDROID_CONTROL_AF_MODE_CONTINUOUS_VIDEO && result().lensState == ANDROID_LENS_STATE_MOVING) {
++            set({{V4L2_CID_AUTO_FOCUS_STOP, 0}});
++            mScan = Scan::NOT_FOCUSED;
++            mRestart = true;
++        }
++    }
++
++    void cancel() {
++        if (mAuto && !continuous() && mScan == Scan::RUNNING) set({{V4L2_CID_AUTO_FOCUS_STOP, 0}});
++        mScan = Scan::NONE;
++        lock(false);
++        if (mRestart) set({{V4L2_CID_AUTO_FOCUS_START, 0}});
++        mRestart = false;
++    }
++
++    void setWindow(const Request& r) {
++        if (!mWindow) return;
++        int size = kWindowDefault, x = kWindowDefault, y = kWindowDefault;
++        const int32_t* a = r.region;
++        if (a[4] > 0 && a[2] > a[0] && a[3] > a[1] && r.arrayWidth > 0 && r.arrayHeight > 0 && r.frameWidth > 0 &&
++            r.frameHeight > 0) {
++            // the frame is the largest centred part of the active array with its aspect ratio
++            const double scale = std::min(static_cast<double>(r.arrayWidth) / r.frameWidth,
++                                          static_cast<double>(r.arrayHeight) / r.frameHeight);
++            const double w = r.frameWidth * scale, h = r.frameHeight * scale;
++            const double x0 = (r.arrayWidth - w) / 2, y0 = (r.arrayHeight - h) / 2;
++            auto percent = [](double v) { return std::clamp(static_cast<int>(std::lround(100 * v)), 0, 100); };
++            x = percent(((a[0] + a[2]) / 2.0 - x0) / w);
++            y = percent(((a[1] + a[3]) / 2.0 - y0) / h);
++            size = std::max(percent(((a[2] - a[0]) / w + (a[3] - a[1]) / h) / 2), kWindowMin);
++        }
++        if (size == mWin[0] && x == mWin[1] && y == mWin[2]) return;
++        if (set({{kCidWindowSize, size}, {kCidWindowX, x}, {kCidWindowY, y}})) {
++            mWin[0] = size;
++            mWin[1] = x;
++            mWin[2] = y;
++        }
++    }
++
++    Ioctl mIo;
++    int32_t mMin = 0, mMax = 0;
++    bool mAuto = false, mCanLock = false, mWindow = false;
++
++    int mMode = -1;  // android.control.afMode of the latest request
++    float mDistance = 0.0f;
++    Scan mScan = Scan::NONE;
++    bool mLocked = false;
++    bool mRestart = false;  // the scan was cut for the lock: scan again after it
++    int mWin[3] = {-1, -1, -1};
++};
++
++}  // namespace implementation
++}  // namespace device
++}  // namespace camera
++}  // namespace hardware
++}  // namespace android
++
++#endif  // HARDWARE_INTERFACES_CAMERA_DEVICE_DEFAULT_EXTERNALCAMERAFOCUS_H_

@@ -11,7 +11,6 @@
  * Only VCP 0x10 is used (the darkest step is the monitor's own luminance 0): dimming further with the R/G/B video
  * gains was tried and dropped (2026-12-15: three Sets per step are slow and the colour steps show on screen).
  *
- * Claude 2026-12-13, Set timing 2026-12-15
  */
 
 #include <linux/backlight.h>

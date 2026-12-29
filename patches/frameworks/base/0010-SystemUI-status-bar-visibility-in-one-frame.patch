@@ -1,4 +1,3 @@
-From: Claude <noreply@anthropic.com>
 Subject: [PATCH] SystemUI: hide and show the status bar's clock and icons in one frame
 
 ModelDrivenVisibility changed the alpha first and stopped placing the content one frame later, also without an animation, and

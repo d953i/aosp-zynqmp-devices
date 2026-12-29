@@ -1,4 +1,3 @@
-From: Claude <noreply@anthropic.com>
 Subject: [PATCH] hwui: overscroll stretch as a uniform scale, by property
 
 Pulling a list past its end stretches it with a shader that samples the whole scrolling container from an offscreen

@@ -1,0 +1,85 @@
+Subject: [PATCH] Camera2: tap to focus on external cameras, and keep the tapped place
+
+- A camera that is not back facing counted as front camera, and for those the app mirrors the tap: on our cameras
+  (LENS_FACING_EXTERNAL, preview not mirrored) a tap on the left focused on the right. Only LENS_FACING_FRONT is a
+  front camera now, as in the app's own CameraDirectionProvider.
+- 3 seconds after a tap the app went back to the centre of the picture, and continuous focus moved the lens away from
+  the tapped place. Continuous focus stays there now, until the next tap or start of the camera; the focus ring is
+  shown there too.
+AMD KV260, 2026-12-28. Added by _configs_zynqmp_aosp17 patches/packages/apps/Camera2 (a17_3_prep_device.sh).
+diff --git a/src/com/android/camera/CaptureModule.java b/src/com/android/camera/CaptureModule.java
+index 32417f6..95b2920 100644
+--- a/src/com/android/camera/CaptureModule.java
++++ b/src/com/android/camera/CaptureModule.java
+@@ -169,6 +169,9 @@ public class CaptureModule extends CameraModule implements
+     private TouchCoordinate mLastShutterTouchCoordinate = null;
+ 
+     private FocusController mFocusController;
++
++    /** The last tap to focus on this camera: continuous focus goes on there. Null: the centre. */
++    private Point mFocusTap;
+     private OneCameraCharacteristics mCameraCharacteristics;
+     final private PreviewTransformCalculator mPreviewTransformCalculator;
+ 
+@@ -935,6 +938,7 @@ public class CaptureModule extends CameraModule implements
+             return;
+         }
+         mFocusController.showActiveFocusAt(viewX, viewY);
++        mFocusTap = new Point(viewX, viewY);
+ 
+         // Normalize coordinates to [0,1] per CameraOne API.
+         float points[] = new float[2];
+@@ -976,6 +980,11 @@ public class CaptureModule extends CameraModule implements
+ 
+         // TODO: Some passive focus scans may trigger on a location
+         // instead of the center of the screen.
++        Point tap = mFocusTap;
++        if (tap != null) {
++            mFocusController.showPassiveFocusAt(tap.x, tap.y);
++            return;
++        }
+         mFocusController.showPassiveFocusAtCenter();
+     }
+ 
+@@ -1343,6 +1352,7 @@ public class CaptureModule extends CameraModule implements
+      * Open camera and start the preview.
+      */
+     private void openCameraAndStartPreview() {
++        mFocusTap = null;
+         Profile guard = mProfiler.create("CaptureModule.openCameraAndStartPreview()").start();
+         try {
+             // TODO Given the current design, we cannot guarantee that one of
+diff --git a/src/com/android/camera/one/v2/OneCameraCharacteristicsImpl.java b/src/com/android/camera/one/v2/OneCameraCharacteristicsImpl.java
+index 77e9a81..081fe99 100644
+--- a/src/com/android/camera/one/v2/OneCameraCharacteristicsImpl.java
++++ b/src/com/android/camera/one/v2/OneCameraCharacteristicsImpl.java
+@@ -101,10 +101,11 @@ public class OneCameraCharacteristicsImpl implements OneCameraCharacteristics {
+     @Override
+     public OneCamera.Facing getCameraDirection() {
+         int direction = mCameraCharacteristics.get(CameraCharacteristics.LENS_FACING);
+-        if (direction == CameraCharacteristics.LENS_FACING_BACK) {
+-            return OneCamera.Facing.BACK;
+-        } else {
++        // An external camera is no front camera: its preview is not mirrored (as in CameraDirectionProvider)
++        if (direction == CameraCharacteristics.LENS_FACING_FRONT) {
+             return OneCamera.Facing.FRONT;
++        } else {
++            return OneCamera.Facing.BACK;
+         }
+     }
+ 
+diff --git a/src/com/android/camera/one/v2/autofocus/AFScanHoldResetCommand.java b/src/com/android/camera/one/v2/autofocus/AFScanHoldResetCommand.java
+index 695b84f..a05173d 100644
+--- a/src/com/android/camera/one/v2/autofocus/AFScanHoldResetCommand.java
++++ b/src/com/android/camera/one/v2/autofocus/AFScanHoldResetCommand.java
+@@ -53,8 +53,8 @@ class AFScanHoldResetCommand implements CameraCommand {
+         mAFScanCommand.run();
+         mDelayedExecutor.execute(new Runnable() {
+             public void run() {
+-                // Reset metering regions and restart the preview.
+-                mMeteringParametersUpdatable.update(GlobalMeteringParameters.create());
++                // Restart the preview with continuous focus. The tapped region stays (it was reset to the centre
++                // here, which focused away from it after 3 seconds) until the next tap or start of the camera.
+                 mPreviewRunnable.run();
+             }
+         });

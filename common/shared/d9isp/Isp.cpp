@@ -30,7 +30,7 @@ namespace {
 using android::base::unique_fd;
 
 // tab order of the blocks (pipeline order)
-const char* const kBlocks[] = {"DPC", "LSC", "BNR", "AWB", "AE", "Demosaic", "CCM", "Gamma", "Sharpening",
+const char* const kBlocks[] = {"DPC", "LSC", "BNR", "AWB", "AE", "AF", "Demosaic", "CCM", "Gamma", "Sharpening",
                                "Scaler", "Other"};
 
 // the block of a control, from its id (include/uapi/linux/d9isp.h); *bypass: the block's bypass switch
@@ -50,6 +50,12 @@ std::string blockOf(uint32_t id, bool* bypass) {
             return "AWB";
         case V4L2_CID_EXPOSURE_AUTO:
             return "AE";
+        case V4L2_CID_FOCUS_AUTO:
+        case V4L2_CID_FOCUS_ABSOLUTE:
+        case V4L2_CID_AUTO_FOCUS_START:
+        case V4L2_CID_AUTO_FOCUS_STOP:
+        case V4L2_CID_AUTO_FOCUS_STATUS:
+            return "AF";
         case V4L2_CID_SATURATION:
             return "CCM";
         case V4L2_CID_SHARPNESS:
@@ -68,6 +74,7 @@ std::string blockOf(uint32_t id, bool* bypass) {
         if (o >= 0x40 && o < 0x60) return "AE";
         if (o >= 0x60 && o < 0x70) return "CCM";
         if (o >= 0x70 && o < 0x80) return "Sharpening";
+        if (o >= 0x80 && o < 0x90) return "AF";
     }
     return "Other";
 }
@@ -381,6 +388,19 @@ ndk::ScopedAStatus Isp::getStatus(int32_t pipeline, std::vector<IspStatusEntry>*
     add("ae.again.range", "AE", "Analog gain range", s.ae_again_max,
         fmtQ(s.ae_again_min, 10) + " .. " + fmtQ(s.ae_again_max, 10));
 
+    d9isp_info info = {};
+    if (xioctl(fd, D9ISP_IOC_G_INFO, &info) == 0 && (info.present & (1u << D9ISP_BLK_AF))) {
+        add("af.state", "AF", "State", s.af_status,
+            s.af_status & V4L2_AUTO_FOCUS_STATUS_BUSY      ? "focusing"
+            : s.af_status & V4L2_AUTO_FOCUS_STATUS_REACHED ? "in focus"
+            : s.af_status & V4L2_AUTO_FOCUS_STATUS_FAILED  ? "no contrast"
+                                                           : "idle");
+        num("af.position", "AF", "Lens position", static_cast<uint32_t>(s.af_position));
+        num("af.contrast", "AF", "Contrast", s.af_contrast);
+        num("af.scans", "AF", "Scans", s.af_scans);
+        v4l2_control c = {.id = V4L2_CID_FOCUS_AUTO, .value = 0};
+        if (xioctl(fd, VIDIOC_G_CTRL, &c) == 0) num("af.auto", "AF", "Auto focus", static_cast<uint32_t>(c.value));
+    }
     for (int i = 0; i < 9; i++) {
         std::string k = "ccm.m" + std::to_string(i / 3) + std::to_string(i % 3);
         std::string lab = "M" + std::to_string(i / 3) + std::to_string(i % 3);

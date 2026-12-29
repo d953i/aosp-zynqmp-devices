@@ -261,6 +261,7 @@ design each runs at 333 MHz with 2 pixels per clock (667 Mpixel/s). Its blocks, 
 - **BNR**, noise reduction on the raw picture: edge-preserving, 5x5 window, follows the sensor's noise
 - **AWB**, auto white balance: gray-world or manual gains
 - **AE**, auto exposure: exposure time, analog and digital gain, sets the sensor through its Linux driver
+- **AF**, auto focus: contrast of the picture in a window; the driver moves the lens (J8 and J9): continuous, single scan or by hand
 - **Demosaic**: Malvar-He-Cutler 5x5, gradient corrected
 - **CCM**, 3x3 colour correction matrix: calibrated with a colour chart for the AR1335
 - **Gamma**: 1024-entry table
@@ -273,8 +274,9 @@ and an AIDL HAL (`vendor.amd.hardware.d9isp`) set them; the RTL, its simulations
 [Xilinx-Kria-CAM](https://github.com/d953i/Xilinx-Kria-CAM/tree/feature/isp-csi2rx).
 
 **Our modified [Open Camera](https://opencamera.org.uk)** shows them: on a d9ISP camera the live preview is on the left
-and a panel on the right, with a tab per block (bypass switches, DPC, LSC, BNR, AWB, AE, CCM with a matrix editor, gamma,
-sharpening, sensor exposure), a status tab with the live counters and, on debug builds, the registers. The changes are
+and a panel on the right, with a tab per block (bypass switches, DPC, LSC, BNR, AWB, AE, AF, CCM with a matrix editor, gamma,
+sharpening, sensor exposure), a status tab with the live counters and, on debug builds, the registers. Its focus modes work on both lenses: continuous,
+touch to focus, and manual with a slider for the lens position. The changes are
 patches on Open Camera 1.57 (`patches/vendor/amd/external/opencamera`).
 
 ![Open Camera with the d9ISP panel: live preview and the bypass switches of every block](docs/kv260_opencamera_d9isp.png)
@@ -308,7 +310,7 @@ The device tree is the kernel's KV260 tree plus three overlays in `kernel/files`
 | **Video demo** | [Next Player](https://github.com/anilbeesetti/nextplayer) and two Big Buck Bunny clips with sound (H.264 720p30, HEVC 1080p30) in `Movies/Demo`, decoded by the VCU |
 | **Open Camera** | [Open Camera](https://opencamera.org.uk) 1.57 (GPL-3.0), modified to support [d9ISP](#d9isp): a panel with the ISP's settings next to the live preview; for the KV260's three cameras (`kv260_plc` only; our changes are in `patches/vendor/amd/external/opencamera`) |
 | **Google Chrome** | optional: preinstalled when you give the build its APK (`CHROME_APK=`, see below); not included, Google does not allow redistributing it |
-| **Updater** | installs updates over the network from your own update server ([5.3](#53-updates)), also in Settings > System > System updates |
+| **OTAUpdate** | installs updates over the network, prebuilt images from the releases of this repository, own builds from your own update server ([5.3](#53-updates)), also in Settings > System > System updates |
 | **RpuDemo** | app for the Cortex-R5F: start/stop the core, rpmsg round trip (~1 ms), counting primes on the R5 next to the same code in Java on an A53 |
 | **`rpu_tool`** | R5 cores from the shell: status, start, stop, info, send, ping |
 | **`eeprom_tool`** | board ID and the EEPROM's free area from the shell |
@@ -319,7 +321,7 @@ The device tree is the kernel's KV260 tree plus three overlays in `kernel/files`
 
 - Six build steps from an empty folder to an SD card image (section 4): kernel, boot firmware, AOSP, SD package.
 - SD card writers for Linux and Windows with a read-back check; updates over Ethernet with fastboot, user data kept.
-- Updates over the network (A/B) with the Updater app, a build step that makes the packages and a small server for them.
+- Updates over the network (A/B) with the OTAUpdate app, from GitHub releases or an own server; a build step that makes and signs the packages.
 - Android on the SD card or the SSD, switchable without reflashing; both A/B slots filled, U-Boot falls back to b.
 
 ## 2. What you need
@@ -513,15 +515,31 @@ Every writer fills slots a and b with the same images, so U-Boot can fall back t
    installs a small read-only web server (systemd service `zynqmp-ota`) for the packages in `~/ota_zynqmp`.
 2. For every update: `a17_4` as for an image, then `./a17_8_ota.sh zcu104 "what is new"` (or `kv260`): builds, makes the signed
    A/B package and publishes it for the board and PL design it was built for. The last two packages are kept.
-3. On the board: app **Updater** (or Settings > System > System updates), enter the server's address
+3. On the board: app **OTAUpdate** (or Settings > System > System updates), enter the server's address
    (`http://<server>:8090`), then Check for updates > Install > Restart now.
 
+The app shows both slots: the Android version and build in each, which one is running, and if an update waits for the restart or did not start.
 The update goes into the slot that is not running; if it does not start, U-Boot goes back to the old slot after six tries. The
 package does not contain the boot firmware and the bitstream: when a new build changes them, write `BOOT.BIN` (KV260: `pl.bin`
-and `pl.scr` on the FAT partition) first. The packages are signed with the build's key, by default AOSP's public test key, and
-the server uses plain HTTP: use it in your own network only.
+and `pl.scr` on the FAT partition) first.
 
-There is no public update server: the images on the Releases page get no updates by themselves.
+**Prebuilt images from the Releases page** get their updates from there: Check for updates finds the newest package of a release
+of this repository for the board and PL design, no server needed. Only the prebuilt images do this, and they install only packages
+signed with the key of these releases; an image you built yourself uses your own server. The releases up to
+`2026-12-r4` cannot do it: write an image of `2026-12-r5` or later once.
+
+**Own signing key.** Without one, the packages are signed with AOSP's test key, which is public: use them in your own network only.
+To make your own, once, on the build host (press Enter for no password; keep a copy in a safe place, without the key boards with
+its images cannot be updated any more):
+
+```
+mkdir -p -m 700 ~/.android-certs
+bash ~/aosp17_zynqmp/development/tools/make_key ~/.android-certs/ota '/CN=my updates'
+```
+
+`a17_3` then puts the certificate into the image, which from then on accepts only packages signed with this key, and `a17_8` signs
+with it (`OTA_KEY=<path without .pk8>` for another place). Boards that run an image without your key need one more package signed
+with the test key: `OTA_KEY=test ./a17_8_ota.sh ...`, with `a17_3` run as usual.
 
 ### 5.4 KV260
 

@@ -39,6 +39,10 @@ export PATH=$AOSP/.venv/bin:$PATH
 
 unset USE_CCACHE CCACHE_EXEC
 
+# Version text for the user (Settings, SystemUI, OTAUpdate): AOSP shows only "17" for the quarterly releases too. What apps
+# check stays 17 (ro.build.version.release); this is ro.build.version.release_or_preview_display.
+case $RELEASE in cp4a) export PLATFORM_DISPLAY_VERSION="${PLATFORM_DISPLAY_VERSION:-17 QPR2}" ;; esac
+
 cd $AOSP || exit 1
 echo "== $PRODUCT-$RELEASE-$VARIANT -j$JOBS $* OUT_DIR=$OUT_DIR start $(date)"
 source build/envsetup.sh

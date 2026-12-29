@@ -1,4 +1,3 @@
-From: Claude <noreply@anthropic.com>
 Subject: [PATCH] SceneTransitionLayout: skip uninvolved elements, move elements with layers
 
 During a transition every ElementNode ran the full interpolation path on every approach

@@ -1,4 +1,3 @@
-From: Claude <noreply@anthropic.com>
 Subject: [PATCH] Android.bp: decoder library and test tool (liballegro_decode, ctrlsw_decoder)
 
 AMD's VCU decoder userspace for AOSP 17 on ZynqMP (al5d kernel driver, /dev/allegroDecodeIP): the upstream

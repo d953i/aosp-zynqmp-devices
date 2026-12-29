@@ -1,0 +1,22 @@
+Subject: [PATCH] media: allegro-dvt: leave the node numbers of the video aliases free
+
+The encoder asked for /dev/video0. When it probes before the cameras of a
+board whose device tree gives them numbers (aliases video0, video1, ...), it
+takes the first camera's number and that camera gets the last one. On the
+KV260 the order of the probes changes from start to start, and Android then
+opens another camera first.
+
+Start behind the highest alias. Without aliases it stays video0.
+---
+--- a/drivers/media/platform/allegro-dvt/allegro-core.c
++++ b/drivers/media/platform/allegro-dvt/allegro-core.c
+@@ -3787,7 +3787,8 @@
+ 	video_dev->device_caps = V4L2_CAP_VIDEO_M2M_MPLANE | V4L2_CAP_STREAMING;
+ 	video_set_drvdata(video_dev, dev);
+ 
+-	return video_register_device(video_dev, VFL_TYPE_VIDEO, 0);
++	return video_register_device(video_dev, VFL_TYPE_VIDEO,
++				     max(of_alias_get_highest_id("video") + 1, 0));
+ }
+ 
+ static void allegro_device_run(void *priv)

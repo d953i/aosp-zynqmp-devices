@@ -49,7 +49,6 @@
  * the first commit replaces the picture at a vertical blanking: a display that takes its signal from the compositor and not from the
  * DPSUB shows no gap, whatever the DPSUB does in between. With another timing the core is stopped and started as always.
  *
- * Claude 2026-12-13
  */
 
 #include <linux/clk.h>

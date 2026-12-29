@@ -1,4 +1,3 @@
-From: Claude <noreply@anthropic.com>
 Subject: [PATCH] V4L2Encoder: SPS / PPS cache from the head of non-key frames
 
 Encoders without V4L2_CID_MPEG_VIDEO_PREPEND_SPSPPS_TO_IDR (the AMD ZynqMP VCU) get the cached SPS / PPS injected

@@ -8,10 +8,12 @@
     <!-- Android 17: without it connections to an address on the LAN time out. Granted by default-permissions-updater.xml -->
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <uses-permission android:name="android.permission.REBOOT" />
+    <!-- SlotStore notes the running build at every start -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <!-- cleartext: the OTA server on a bench network is plain HTTP; update_engine checks the payload's signature -->
     <application
-        android:label="Updater"
+        android:label="OTAUpdate"
         android:icon="@mipmap/ic_launcher"
         android:usesCleartextTraffic="true"
         android:allowBackup="false"
@@ -30,5 +32,12 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
+        <receiver
+            android:name=".SlotStore"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

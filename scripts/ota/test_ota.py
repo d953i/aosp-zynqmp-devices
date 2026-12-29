@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (C) 2026 Dmitriy Ivashin
 # SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
-"""Tests of ota_publish.py and ota_server.py with a small made-up package: python3 test_ota.py"""
+"""Tests of ota_publish.py, ota_server.py and ota_github.py with a small made-up package: python3 test_ota.py"""
 import http.client
 import json
 import os
@@ -10,6 +10,7 @@ import threading
 import unittest
 import zipfile
 
+import ota_github
 import ota_publish
 import ota_server
 
@@ -25,6 +26,7 @@ def package(path, version="1", ts=1000, stored=True, kind="AB", size=None):
     with zipfile.ZipFile(path, "w") as z:
         z.writestr("META-INF/com/android/metadata",
                    f"ota-type={kind}\npost-build-incremental={version}\npost-timestamp={ts}\n")
+        z.writestr("META-INF/com/android/otacert", "own certificate\n")
         z.writestr("payload.bin", PAYLOAD, zipfile.ZIP_STORED if stored else zipfile.ZIP_DEFLATED)
         z.writestr("payload_properties.txt", f"FILE_HASH=abc=\nFILE_SIZE={size or len(PAYLOAD)}\n")
 
@@ -66,6 +68,12 @@ class Ota(unittest.TestCase):
         r, b = self.get("/board/none/" + m["file"], Range=f"bytes={a + 1000}-")     # resume
         self.assertEqual(b[:n - 1000], PAYLOAD[1000:])
 
+    def test_android_version(self):
+        self.assertEqual(self.pub()["android"], "")
+        package(self.pkg, "2")
+        ota_publish.publish(self.pkg, self.root, "board", "none", "2", android="17 QPR2")
+        self.assertEqual(json.loads(self.get("/board/none/latest.json")[1])["android"], "17 QPR2")
+
     def test_ranges(self):
         m = self.pub()
         f, size = "/board/none/" + m["file"], m["file_size"]
@@ -100,6 +108,33 @@ class Ota(unittest.TestCase):
         with self.assertRaises(ValueError):
             ota_publish.publish(self.pkg, self.root, "../x", "none", "1")
         self.assertEqual(self.get("/board/none/latest.json")[0].status, 404)
+
+    def test_github(self):
+        m = self.pub()
+        folder = os.path.join(self.root, "board", "none")
+        repo, cert, other = (os.path.join(self.t.name, n) for n in ("repo", "own.pem", "other.pem"))
+        os.makedirs(os.path.join(repo, ".git"))
+        write(cert, "own certificate\n")
+        write(other, "test key\n")
+        out = os.path.join(repo, "ota", "board", "none", "latest.json")
+        for a in ((folder, "me/devices", "r1", repo, other), (folder, "me/devices", "../r1", repo, cert),
+                  (folder, "devices", "r1", repo, cert), (folder, "me/devices", "r1", self.t.name, cert)):
+            with self.assertRaises(ValueError):
+                ota_github.prepare(*a)
+        limit, ota_github.LIMIT = ota_github.LIMIT, m["file_size"]
+        with self.assertRaises(ValueError):
+            ota_github.prepare(folder, "me/devices", "r1", repo, cert)
+        ota_github.LIMIT = limit
+        self.assertFalse(os.path.exists(out))
+        ota_github.prepare(folder, "me/devices", "r1", repo, cert)
+        with open(out) as f:
+            g = json.load(f)
+        self.assertEqual(g.pop("url"), "https://github.com/me/devices/releases/download/r1/" + m["file"])
+        self.assertEqual(g, m)
+        with open(os.path.join(folder, m["file"]), "ab") as f:      # not the package latest.json describes
+            f.write(b"x")
+        with self.assertRaises(ValueError):
+            ota_github.prepare(folder, "me/devices", "r2", repo, cert)
 
     def test_keeps_two(self):
         other = os.path.join(self.root, "board", "none", "mine.zip")

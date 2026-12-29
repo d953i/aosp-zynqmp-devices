@@ -1,4 +1,3 @@
-From: Claude <noreply@anthropic.com>
 Subject: [PATCH] media: xilinx-dma: size every plane for the one stride of the DMA engine
 
 The frame buffer DMA engine has one stride for all planes of a frame (its STRIDE register, written with the

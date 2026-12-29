@@ -1,4 +1,3 @@
-From: Claude <noreply@anthropic.com>
 Subject: [PATCH] inputflinger: a touch wakes the screen on every touch screen, by property
 
 Android wakes on a touch only with an idc file for exactly that device (touch.wake, and touch.enableForInactiveViewport:

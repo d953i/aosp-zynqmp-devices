@@ -13,7 +13,6 @@
 #   hdmi-modules: https://github.com/Xilinx/hdmi-modules  branch xlnx_rel_v2025.2 (HDMI 1.4/2.0 + VPHY; linux-xlnx
 #                 in-tree has only the HDMI 2.1 subsystems)
 # Both GPL-2.0 (kernel); hdmi-modules embeds AMD's MIT/BSD-style bare-metal driver sources (LICENSE.md there).
-# Claude 2026-12-11
 
 set -e
 LX=$(cd "${1:?linux-xlnx checkout}"; pwd)

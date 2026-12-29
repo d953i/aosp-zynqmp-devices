@@ -7,4 +7,4 @@
 #        KCFLAGS=-I<this tree's files>/include ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- modules
 
 obj-$(CONFIG_VIDEO_D9ISP) += d9isp.o
-d9isp-y := d9isp-core.o d9isp-csi2rx.o d9isp-3a.o d9isp-blocks.o d9isp-ctrls.o d9isp-video.o
+d9isp-y := d9isp-core.o d9isp-csi2rx.o d9isp-3a.o d9isp-af.o d9isp-blocks.o d9isp-ctrls.o d9isp-video.o

@@ -14,6 +14,7 @@
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/list.h>
+#include <linux/math64.h>
 #include <linux/mutex.h>
 #include <linux/spinlock.h>
 #include <linux/types.h>
@@ -25,6 +26,8 @@
 #include <media/v4l2-subdev.h>
 #include <media/videobuf2-v4l2.h>
 #include <uapi/linux/d9isp.h>
+
+#include "d9isp-af-algo.h"
 
 #define D9ISP_NAME		"d9isp"
 
@@ -41,6 +44,7 @@
 #define D9ISP_GAMMA		0x80000
 #define D9ISP_SHARP		0x90000
 #define D9ISP_FB		0xa0000
+#define D9ISP_AF		0xb0000
 #define D9ISP_SCL		0xc0000		/* H 0xc0000, GPIO 0xd0000, V 0xe0000 */
 #define D9ISP_WINDOW		0x100000
 
@@ -66,6 +70,7 @@
 #define  CFG_RGBX10		BIT(22)
 #define  CFG_SUB_OUT		BIT(23)	/* scaler YUV 4:2:2 / 4:2:0 out (HAS_SUB_OUT, 2026-12-19) */
 #define  CFG_CSC_LIM		BIT(27)	/* scaler CSC_MATRIX 3 / 4 = limited range (2026-12-20) */
+#define  CFG_AF			BIT(28)	/* auto focus statistics (2026-12-28) */
 #define INFO_MAX_COLS		0x0c
 #define INFO_REG_TIMEOUT	0x10	/* register port ports that timed out (R22; 0 before) */
 
@@ -196,6 +201,23 @@
 #define AE_GAIN_ONE		1024	/* Q6.10 */
 #define AE_GAIN_MAX		0xffff
 
+/* AF */
+#define AF_CTRL			0x00
+#define  AF_CTRL_ENABLE		BIT(0)
+#define  AF_CTRL_SAT		BIT(1)
+#define  AF_CTRL_BAYER		GENMASK(3, 2)
+#define AF_STATUS		0x04
+#define AF_WIN			0x08	/* [15:0] x0, [31:16] y0 */
+#define AF_ZONE			0x0c	/* [15:0] width, [31:16] height, pixels */
+#define AF_GRID_N		0x10	/* [3:0] zones per row, [7:4] rows */
+#define AF_CORE			0x14
+#define AF_SAT_TH		0x18
+#define AF_FRAMES		0x48
+#define AF_SUM_FINE(z)		(0x100 + 4 * (z))	/* z = 8 * row + column */
+#define AF_SUM_COARSE(z)	(0x200 + 4 * (z))
+#define AF_SUM_LUMA(z)		(0x300 + 4 * (z))
+#define  ID_AF			0x41465f31	/* "AF_1" */
+
 /* demosaic, gamma, scaler, writer: HLS-style control */
 #define HLS_CTRL		0x00
 #define  HLS_START		BIT(0)
@@ -316,6 +338,28 @@ struct d9isp_ae {
 	int last_err;
 };
 
+/* auto focus (d9isp-af.c) */
+struct d9isp_af {
+	struct v4l2_subdev *lens;
+	struct v4l2_ctrl *lens_focus;		/* the lens driver's FOCUS_ABSOLUTE */
+	struct v4l2_ctrl *focus_auto, *focus;	/* cluster (in this order); focus_auto NULL: no AF block */
+	struct v4l2_ctrl *lock;			/* V4L2_CID_3A_LOCK, V4L2_LOCK_FOCUS */
+	struct v4l2_ctrl *win[3];		/* cluster: size, centre x, centre y */
+	struct d9isp_af_algo algo;
+	bool powered;
+	bool request, once;			/* a scan is wanted, */
+	bool keep;				/* unless the picture is still in focus */
+	u32 win_reg, zone_reg;
+	u32 skip;				/* frames until the lens has settled */
+	u32 since_start, period_us;
+	ktime_t t_frame, t_scan;
+	u32 frames, mean;			/* last measurement */
+	u64 fine, coarse, merit;
+	u32 zone[16];
+	u32 moves, errors, scan_ms;
+	int last_err;
+};
+
 struct d9isp_format {
 	u32 fourcc;
 	u32 fb_id;		/* writer VIDEO_FORMAT */
@@ -359,6 +403,7 @@ struct d9isp {
 	struct v4l2_subdev *sensor;
 	struct media_pad *sensor_pad;
 	struct d9isp_ae ae;
+	struct d9isp_af af;
 	bool ae_active;			/* sensor requests on (sensor bound with an exposure control) */
 
 	/* controls */
@@ -368,6 +413,7 @@ struct d9isp {
 	struct v4l2_ctrl *gamma_ctrl[3];	/* R G B */
 	struct v4l2_ctrl *bayer;
 	struct v4l2_ctrl *ae_auto, *awb_auto;
+	struct v4l2_ctrl *ae_min_count, *awb_min_count;
 	spinlock_t reg_lock;		/* read-modify-write of registers shared with the IRQ threads */
 	u32 ae_drv_bits;		/* AE CTRL bits the driver owns (SENSOR, REQ_IRQ, IRQ, AGAIN) */
 	bool ae_use_sensor, ae_use_again;	/* user's choice, applied when a sensor is bound */
@@ -433,6 +479,17 @@ void d9isp_ae_unbind(struct d9isp *isp);
 void d9isp_ae_apply_bits(struct d9isp *isp);
 irqreturn_t d9isp_ae_irq(int irq, void *data);
 void d9isp_reg_update(struct d9isp *isp, u32 off, u32 mask, u32 val);
+
+/* d9isp-af.c */
+void d9isp_af_ctrls_init(struct d9isp *isp);
+void d9isp_af_bind(struct d9isp *isp);
+void d9isp_af_unbind(struct d9isp *isp);
+void d9isp_af_start(struct d9isp *isp);
+void d9isp_af_stop(struct d9isp *isp);
+void d9isp_af_frame(struct d9isp *isp);
+void d9isp_af_bayer(struct d9isp *isp, u32 bayer);
+void d9isp_af_fill_status(struct d9isp *isp, struct d9isp_status *st);
+ssize_t d9isp_af_show(struct d9isp *isp, char *buf);
 
 /* d9isp-blocks.c */
 void d9isp_gamma_curve(u16 *lut, unsigned int n);

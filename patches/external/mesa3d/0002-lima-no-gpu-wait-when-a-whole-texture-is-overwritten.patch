@@ -1,4 +1,3 @@
-From: Claude <noreply@anthropic.com>
 Subject: [PATCH] lima: no GPU wait when a whole texture is overwritten
 
 glTexSubImage2D / glTexImage2D on a texture that the GPU still reads (video, camera, live pictures) blocked the

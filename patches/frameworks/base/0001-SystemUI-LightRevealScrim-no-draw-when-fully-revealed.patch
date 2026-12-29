@@ -1,4 +1,3 @@
-From: Claude <noreply@anthropic.com>
 Subject: [PATCH] SystemUI: LightRevealScrim: no draw when fully revealed
 
 LightRevealScrim.onDraw() returned early only for revealAmount == 0. Fully revealed (revealAmount == 1, the unlocked

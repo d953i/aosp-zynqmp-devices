@@ -37,7 +37,8 @@
 #define D9ISP_BLK_SHARP		9	/* sharpening */
 #define D9ISP_BLK_SCALER	10	/* scaler filters (bypass = nearest pixel; sizes and colour conversion stay) */
 #define D9ISP_BLK_FRMBUF	11	/* frame buffer writer */
-#define D9ISP_BLK_COUNT		12
+#define D9ISP_BLK_AF		12	/* auto focus statistics (2026-12-28) */
+#define D9ISP_BLK_COUNT		13
 
 /* the blocks with a bypass switch */
 #define D9ISP_BYPASS_BLOCKS	((1u << D9ISP_BLK_DPC) | (1u << D9ISP_BLK_LSC) | (1u << D9ISP_BLK_BNR) | \
@@ -152,6 +153,16 @@
 #define D9ISP_CID_SHARP_LIMIT		(D9ISP_CID_BASE + 0x71)	/* largest change, codes */
 #define D9ISP_CID_SHARP_FLUSH		(D9ISP_CID_BASE + 0x72)
 
+/*
+ * auto focus (2026-12-28): V4L2_CID_FOCUS_AUTO (continuous), V4L2_CID_FOCUS_ABSOLUTE (the lens driver's units; with
+ * auto focus on it reads the present position), V4L2_CID_AUTO_FOCUS_START / _STOP / _STATUS (a single scan while
+ * FOCUS_AUTO is 0). Without the AF block in the bitstream only FOCUS_ABSOLUTE; without a lens both are busy.
+ * The window that is measured, in per cent of the frame; a new window starts a scan:
+ */
+#define D9ISP_CID_AF_WINDOW		(D9ISP_CID_BASE + 0x80)	/* size, 10..100 */
+#define D9ISP_CID_AF_CENTER_X		(D9ISP_CID_BASE + 0x81)	/* 0..100 */
+#define D9ISP_CID_AF_CENTER_Y		(D9ISP_CID_BASE + 0x82)
+
 /* ---------------------------------------------------------------------------------------------------------------
  * ioctls (subdev and video node)
  */
@@ -224,7 +235,13 @@ struct d9isp_status {
 	__u32 fb_errors;	/* buffers returned with V4L2_BUF_FLAG_ERROR (cut, short frame, write error) */
 	__u32 fb_overflows;	/* of them cut because memory did not take the writes in time */
 	__u32 ae_mean_out;	/* Q.4: ae_mean x the frame's digital gain (what AE compares with its target) */
-	__u32 reserved[10];
+
+	/* 2026-12-28, auto focus (out of reserved[]) */
+	__u32 af_status;	/* V4L2_AUTO_FOCUS_STATUS_* */
+	__s32 af_position;	/* lens position, its driver's units */
+	__u32 af_scans;
+	__u32 af_contrast;	/* of the last frame measured */
+	__u32 reserved[6];
 };
 #define D9ISP_FB_ST_OVERFLOW	(1 << 0)	/* frame cut: the stream waited longer than the stall limit */
 #define D9ISP_FB_ST_WRITE_ERROR	(1 << 1)	/* a write answered SLVERR / DECERR */

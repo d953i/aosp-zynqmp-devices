@@ -220,12 +220,10 @@ irqreturn_t d9isp_ae_irq(int irq, void *data)
 	if (st & AE_ST_FRAME)
 		ae_wr(isp, AE_STATUS, AE_ST_FRAME);
 
-	/* no sensor (or being unbound): the block posts nothing with SENSOR off; just say we saw it */
 	mutex_lock(&isp->lock);
-	if (!isp->ae_active) {
-		mutex_unlock(&isp->lock);
-		return IRQ_HANDLED;
-	}
+	/* no sensor control (or being unbound): the block posts nothing with SENSOR off; frames for auto focus only */
+	if (!isp->ae_active)
+		goto focus;
 
 	/*
 	 * Everything under the sensor's control lock (its driver's mutex): ranges and values cannot change meanwhile,
@@ -238,6 +236,9 @@ irqreturn_t d9isp_ae_irq(int irq, void *data)
 	else
 		d9isp_ae_frame(isp);
 	v4l2_ctrl_unlock(ae->exposure);
+focus:
+	if (st & AE_ST_FRAME)
+		d9isp_af_frame(isp);
 	mutex_unlock(&isp->lock);
 	return IRQ_HANDLED;
 }
@@ -254,6 +255,8 @@ void d9isp_ae_apply_bits(struct d9isp *isp)
 		if (isp->ae_use_sensor && isp->ae_use_again && isp->ae.again)
 			bits |= AE_CTRL_AGAIN;
 	}
+	if (isp->af.lens && (isp->present & BIT(D9ISP_BLK_AF)))	/* auto focus runs on the same frame interrupt */
+		bits |= AE_CTRL_IRQ;
 	isp->ae_drv_bits = bits;
 	d9isp_reg_update(isp, D9ISP_AE + AE_CTRL, AE_CTRL_SENSOR | AE_CTRL_REQ_IRQ | AE_CTRL_IRQ | AE_CTRL_AGAIN,
 			 bits);

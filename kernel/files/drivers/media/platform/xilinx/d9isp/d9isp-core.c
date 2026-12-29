@@ -284,6 +284,7 @@ int d9isp_stream(struct d9isp *isp, bool on)
 		if (ret)
 			goto out;
 		isp->streaming = true;
+		d9isp_af_start(isp);
 		ret = v4l2_subdev_call(sensor, core, s_power, 1);
 		if (ret && ret != -ENOIOCTLCMD)
 			goto err_pipe;
@@ -297,14 +298,17 @@ int d9isp_stream(struct d9isp *isp, bool on)
 			v4l2_subdev_call(sensor, video, s_stream, 0);
 			v4l2_subdev_call(sensor, core, s_power, 0);
 		}
-		if (isp->streaming)
+		if (isp->streaming) {
+			d9isp_af_stop(isp);
 			d9isp_pipe_stop(isp);
+		}
 		isp->streaming = false;
 	}
 	ret = 0;
 	goto out;
 
 err_pipe:
+	d9isp_af_stop(isp);
 	d9isp_pipe_stop(isp);
 	isp->streaming = false;
 out:
@@ -339,6 +343,7 @@ static void d9isp_notify_unbind(struct v4l2_async_notifier *nf, struct v4l2_subd
 	struct d9isp *isp = container_of(nf, struct d9isp, notifier);
 
 	mutex_lock(&isp->lock);
+	d9isp_af_unbind(isp);
 	d9isp_ae_unbind(isp);
 	isp->sensor = NULL;
 	mutex_unlock(&isp->lock);
@@ -352,6 +357,11 @@ static int d9isp_notify_complete(struct v4l2_async_notifier *nf)
 {
 	struct d9isp *isp = container_of(nf, struct d9isp, notifier);
 
+	/* the sensor's own subdevs are here too now: the lens */
+	mutex_lock(&isp->lock);
+	d9isp_af_bind(isp);
+	d9isp_ae_apply_bits(isp);
+	mutex_unlock(&isp->lock);
 	return v4l2_device_register_subdev_nodes(&isp->v4l2_dev);
 }
 
@@ -393,6 +403,18 @@ static ssize_t ae_status_show(struct device *dev, struct device_attribute *attr,
 	return n;
 }
 static DEVICE_ATTR_RO(ae_status);
+
+static ssize_t af_status_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct d9isp *isp = dev_get_drvdata(dev);
+	ssize_t n;
+
+	mutex_lock(&isp->lock);
+	n = d9isp_af_show(isp, buf);
+	mutex_unlock(&isp->lock);
+	return n;
+}
+static DEVICE_ATTR_RO(af_status);
 
 static ssize_t csi2_isr_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
@@ -472,6 +494,7 @@ static DEVICE_ATTR_RO(status);
 
 static struct attribute *d9isp_attrs[] = {
 	&dev_attr_ae_status.attr,
+	&dev_attr_af_status.attr,
 	&dev_attr_csi2_isr.attr,
 	&dev_attr_status.attr,
 	NULL
@@ -523,10 +546,12 @@ static int d9isp_hw_init(struct d9isp *isp)
 		isp->present |= BIT(D9ISP_BLK_SHARP);
 	if (isp->config & CFG_FRMBUF)
 		isp->present |= BIT(D9ISP_BLK_FRMBUF);
+	if (isp->config & CFG_AF)
+		isp->present |= BIT(D9ISP_BLK_AF);
 
 	/* blocks with an ID register must answer with it */
 	present = isp->present & ~(BIT(D9ISP_BLK_DPC) | BIT(D9ISP_BLK_LSC) | BIT(D9ISP_BLK_BNR) | BIT(D9ISP_BLK_SHARP) |
-				   BIT(D9ISP_BLK_CCM) | BIT(D9ISP_BLK_AWB) | BIT(D9ISP_BLK_AE));
+				   BIT(D9ISP_BLK_CCM) | BIT(D9ISP_BLK_AWB) | BIT(D9ISP_BLK_AE) | BIT(D9ISP_BLK_AF));
 	present |= d9isp_check_id(isp, D9ISP_BLK_DPC, D9ISP_DPC, ID_DPC, "DPC");
 	present |= d9isp_check_id(isp, D9ISP_BLK_LSC, D9ISP_LSC, ID_LSC, "LSC");
 	present |= d9isp_check_id(isp, D9ISP_BLK_BNR, D9ISP_BNR, ID_BNR, "BNR");
@@ -534,6 +559,7 @@ static int d9isp_hw_init(struct d9isp *isp)
 	present |= d9isp_check_id(isp, D9ISP_BLK_CCM, D9ISP_CCM, ID_CCM, "CCM");
 	present |= d9isp_check_id(isp, D9ISP_BLK_AWB, D9ISP_AWB, ID_AWB, "AWB");
 	present |= d9isp_check_id(isp, D9ISP_BLK_AE, D9ISP_AE, ID_AE, "AE");
+	present |= d9isp_check_id(isp, D9ISP_BLK_AF, D9ISP_AF, ID_AF, "AF");
 	isp->present = present;
 	if (!isp_has(isp, D9ISP_BLK_FRMBUF) || !isp_has(isp, D9ISP_BLK_AE) || !isp_has(isp, D9ISP_BLK_AWB) ||
 	    !isp_has(isp, D9ISP_BLK_CCM))

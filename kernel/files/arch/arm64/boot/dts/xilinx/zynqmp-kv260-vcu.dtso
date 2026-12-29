@@ -281,7 +281,14 @@
 					#address-cells = <1>;
 					#size-cells = <0>;
 
+					/* the module's focus coil driver: AK7345 register set, 9 bit positions (found 2026-12-28) */
+					ar1335_focus: focus@c {
+						compatible = "asahi-kasei,ak7345";
+						reg = <0x0c>;
+					};
+
 					ar1335_ias1: ar1335_camera0@36 {
+						lens-focus = <&ar1335_focus>;
 						compatible = "onsemi,ar1335";
 						reg = <0x36>;
 						rst-gpios = <&gpio 84 GPIO_ACTIVE_LOW>;

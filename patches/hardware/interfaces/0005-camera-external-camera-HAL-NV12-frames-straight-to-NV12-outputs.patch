@@ -1,4 +1,3 @@
-From: Claude <noreply@anthropic.com>
 Subject: [PATCH] camera: external camera HAL: NV12 frames straight to NV12 outputs
 
 With an NV12 V4L2 frame the output thread converted the whole frame to the YU12 (I420) intermediate frame, then

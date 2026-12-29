@@ -1,4 +1,3 @@
-From: Claude <noreply@anthropic.com>
 Subject: [PATCH] camera: external camera HAL: cached V4L2 buffers where the driver allows them
 
 The HAL converts every frame on the CPU (NV12 / RGB24 -> YU12 with libyuv). The capture DMA of the AMD ZynqMP PL

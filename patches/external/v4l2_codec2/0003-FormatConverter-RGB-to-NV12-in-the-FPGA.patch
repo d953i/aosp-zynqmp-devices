@@ -1,4 +1,3 @@
-From: Claude <noreply@anthropic.com>
 Subject: [PATCH] FormatConverter: RGB(A) to NV12 in the FPGA (ZynqMP PL rgba2nv12 engine)
 
 The ZynqMP PL designs (ZCU104, KV260, ...) can have an RGBA -> NV12 engine next to the VCU (hdl/rgba2nv12, kernel

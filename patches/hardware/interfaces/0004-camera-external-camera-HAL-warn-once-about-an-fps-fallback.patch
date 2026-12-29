@@ -1,4 +1,3 @@
-From: Claude <noreply@anthropic.com>
 Subject: [PATCH] camera: external camera HAL: warn once about an fps fallback
 
 processOneCaptureRequest() logged "cannot reach fps N! Will do M instead" for every capture request whose

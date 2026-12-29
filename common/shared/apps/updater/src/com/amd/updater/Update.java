@@ -20,7 +20,7 @@ import java.nio.charset.StandardCharsets;
 final class Update {
     private static final int MAX_JSON = 64 * 1024;
 
-    final String product, pl, version, notes, url;
+    final String product, pl, version, android, notes, url;
     final long timestamp, payloadOffset, payloadSize;
     final String[] properties;
 
@@ -28,6 +28,7 @@ final class Update {
         product = j.getString("product");
         pl = j.getString("pl");
         version = j.getString("version");
+        android = j.optString("android");      // "17 QPR2"
         notes = j.optString("notes");
         timestamp = j.getLong("timestamp");
         payloadOffset = j.getLong("payload_offset");
@@ -36,10 +37,9 @@ final class Update {
         properties = new String[p.length()];
         for (int i = 0; i < properties.length; i++) properties[i] = p.getString(i);
         String file = j.getString("file");
-        // the package is next to latest.json: never another place, whatever the answer says
-        if (!file.matches("[A-Za-z0-9_][A-Za-z0-9._-]*\\.zip")) throw new JSONException("bad file name " + file);
         if (payloadOffset <= 0 || payloadSize <= 0) throw new JSONException("bad payload position");
-        url = base + file;
+        url = PackageUrl.of(base, file, j.optString("url"));
+        if (url == null) throw new JSONException("package from a place that is not allowed: " + file);
     }
 
     /** The server's newest package for this product and PL design, or null if it has none. */

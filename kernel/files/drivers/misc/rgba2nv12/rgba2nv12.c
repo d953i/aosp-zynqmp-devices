@@ -8,7 +8,6 @@
  * /dev/rgba2nv12, ioctl RGBA2NV12_IOC_CONVERT (include/uapi/misc/rgba2nv12.h): source and destination are dma-bufs,
  * physically contiguous (no IOMMU in front of the PL), one conversion at a time, the call waits for the interrupt.
  *
- * Claude 2026-12-13
  */
 
 #include <linux/clk.h>

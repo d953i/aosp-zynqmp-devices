@@ -1,4 +1,3 @@
-From: Claude <noreply@anthropic.com>
 Subject: [PATCH] media: platform: AMD ZynqMP VCU decoder driver (al5d, kernel/files)
 
 Builds drivers/media/platform/vcu-al5d (AMD Xilinx/vcu-modules al5d + common, added by kernel/files) with
