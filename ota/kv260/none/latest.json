@@ -1,0 +1,20 @@
+{
+  "product": "kv260",
+  "pl": "none",
+  "version": "20261229.184153",
+  "timestamp": 1798569713,
+  "android": "17 QPR2",
+  "security_patch": "2026-12-05",
+  "notes": "Release 2026-12-r5",
+  "file": "kv260-none-20261229.184153.zip",
+  "file_size": 1020406029,
+  "payload_offset": 3373,
+  "payload_size": 1020399822,
+  "payload_properties": [
+    "FILE_HASH=NNxyU/e5KZG5M4YgW0h0Y+PhEfQ+fxNbV9gwsQWTxoE=",
+    "FILE_SIZE=1020399822",
+    "METADATA_HASH=hi7Wc+7mbgCFDKeWNT1iVd8Wu89S4uT+6RT8p964GkI=",
+    "METADATA_SIZE=11403"
+  ],
+  "url": "https://github.com/d953i/aosp-zynqmp-devices/releases/download/kv260-android17-qpr2-2026-12-r5/kv260-none-20261229.184153.zip"
+}
