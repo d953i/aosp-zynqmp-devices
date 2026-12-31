@@ -1,0 +1,11 @@
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
+# adb over a UART: the serial port on one side, a local TCP connection to adbd on the other
+type adb_uart, domain;
+type adb_uart_exec, exec_type, vendor_file_type, file_type;
+
+init_daemon_domain(adb_uart)
+net_domain(adb_uart)
+
+# /dev/ttyPS* (common/sepolicy/file_contexts)
+allow adb_uart console_device:chr_file rw_file_perms;

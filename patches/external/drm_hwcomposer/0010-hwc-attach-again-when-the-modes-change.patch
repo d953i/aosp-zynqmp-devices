@@ -1,0 +1,99 @@
+Subject: hwc: attach a connected display again when its modes change
+
+A hotplug event of a connector that stays connected only updated the list of modes in the composer. SurfaceFlinger never
+got it. This happens with a connector that is forced on (for an LCD behind the PL, which always needs a picture), when its
+monitor is plugged in or out, and with a monitor that is replaced within one event.
+
+Compare the modes with those the framework was given. If they differ, detach the display and attach it again.
+--- a/drm/ResourceManager.cpp
++++ b/drm/ResourceManager.cpp
+@@ -21,6 +21,7 @@
+ #include <linux/time.h>
+ #include <sys/stat.h>
+ 
++#include <algorithm>
+ #include <chrono>
+ #include <condition_variable>
+ #include <cstdint>
+@@ -335,6 +336,14 @@
+   frontend_interface_->FinalizeDisplayBinding();
+ }
+ 
++static bool SameModes(const std::vector<DrmMode> &a,
++                      const std::vector<DrmMode> &b) {
++  return std::equal(a.begin(), a.end(), b.begin(), b.end(),
++                    [](const DrmMode &x, const DrmMode &y) {
++                      return x == y.GetRawMode();
++                    });
++}
++
+ void ResourceManager::ProcessHotplugForConnector(DrmConnector *conn) {
+   if (conn == nullptr) {
+     return;
+@@ -345,6 +354,17 @@
+   auto it = attached_pipelines_.find(conn);
+   auto attached = (it != attached_pipelines_.end());
+ 
++  /* Still connected but with other modes (another monitor, or a forced connector whose monitor came or went):
++   * attach it again, so that the framework reads the new list. */
++  if (connected && attached && !SameModes(attached_modes_[conn], conn->GetModes())) {
++    ALOGI("Connector %s: the modes changed (%zu -> %zu)", conn->GetName().c_str(),
++          attached_modes_[conn].size(), conn->GetModes().size());
++    frontend_interface_->UnbindDisplay(it->second);
++    attached_pipelines_.erase(it);
++    it = attached_pipelines_.end();
++    attached = false;
++  }
++
+   if (connected != attached) {
+     ALOGI("%s connector %s", connected ? "Attaching" : "Detaching",
+           conn->GetName().c_str());
+@@ -359,10 +379,12 @@
+       if (pipeline) {
+         frontend_interface_->BindDisplay(pipeline);
+         attached_pipelines_[conn] = std::move(pipeline);
++        attached_modes_[conn] = conn->GetModes();
+       }
+     } else {
+       frontend_interface_->UnbindDisplay(it->second);
+       attached_pipelines_.erase(it);
++      attached_modes_.erase(conn);
+     }
+   }
+   if (connected) {
+@@ -391,6 +413,7 @@
+             conn->GetName().c_str(), conn->GetId());
+       frontend_interface_->UnbindDisplay(it->second);
+       attached_pipelines_.erase(it);
++      attached_modes_.erase(conn.get());
+     }
+   }
+ }
+@@ -400,6 +423,7 @@
+     frontend_interface_->UnbindDisplay(p.second);
+   }
+   attached_pipelines_.clear();
++  attached_modes_.clear();
+   frontend_interface_->FinalizeDisplayBinding();
+ }
+ 
+--- a/drm/ResourceManager.h
++++ b/drm/ResourceManager.h
+@@ -28,6 +28,8 @@
+ #include <string>
+ #include <vector>
+ 
++#include "drm/DrmMode.h"
++
+ namespace android::drm_hwcomposer {
+ 
+ enum class CtmHandling;
+@@ -133,6 +135,8 @@
+ 
+   std::map<DrmConnector *, std::shared_ptr<DrmDisplayPipeline>>
+       attached_pipelines_;
++  /* the modes that the framework was given */
++  std::map<DrmConnector *, std::vector<DrmMode>> attached_modes_;
+ 
+   PipelineToFrontendBindingInterface *const frontend_interface_;
+ 

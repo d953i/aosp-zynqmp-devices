@@ -113,7 +113,7 @@ decode them (CPU only); details in [PL design `zcu104_vcu`](#pl-design-zcu104_vc
 
 | Hardware | Android |
 |---|---|
-| **DisplayPort** (PS DPSUB) | every mode in the monitor's EDID, 1280x720 by default |
+| **DisplayPort** (PS DPSUB) | every mode in the monitor's EDID, 1280x720 by default, chosen in Settings |
 | **DisplayPort audio** | the monitor's speakers are Android's audio output |
 | **Monitor brightness** | brightness slider sets the monitor's luminance over DDC/CI (kernel backlight driver) |
 | **GPU** | Mali-400 MP2 with Mesa lima (OpenGL ES 2.0), GloDroid's minigbm gralloc |
@@ -125,12 +125,12 @@ decode them (CPU only); details in [PL design `zcu104_vcu`](#pl-design-zcu104_vc
 | **USB 3.0 host** | keyboard, mouse, storage, UVC webcams (external camera provider) |
 | **Touch screens** (USB) | a touch also wakes the screen from sleep, as the power key does |
 | **M.2 SATA** | Android on an SSD, fastboot writes it over Ethernet |
-| **Serial console** | USB-UART, 115200 8N1 |
+| **Serial console** | USB-UART, 115200 8N1; adb over the second serial port of the same cable |
 | **HDMI output** (zcu104_trd) | second display through video mixer (time limited evaluation licence) |
 | **HDMI input** (zcu104_trd) | camera for apps through external camera HAL or HDMI Input app |
 
 On the KV260: DisplayPort, GPU, Ethernet, the four USB 3.0 host ports (behind the carrier's USB5744 hub), the
-Cortex-R5F cores, the SOM and carrier EEPROMs and the serial console as above. With `kv260_plc` also the VCU encoder
+Cortex-R5F cores, the SOM and carrier EEPROMs and the serial console (without adb over serial) as above. With `kv260_plc` also the VCU encoder
 and decoder and three cameras; CPU only has neither. No HDMI in both ([limits](#7-limitations)) and no M.2 SATA on the carrier.
 
 ### PL design `zcu104_vcu`
@@ -600,8 +600,11 @@ kv260` update a card in a card reader.
 - **Serial console**: micro-USB UART connector, 115200 8N1, PS UART0 = FT4232H interface B (on Windows usually the
   lowest-numbered of the board's COM ports). U-Boot and the kernel log appear there; a root shell after boot.
   KV260: the carrier's micro-USB JTAG/UART connector (PS UART1), 115200 8N1.
-- **Display**: 1280x720 by default; Settings > Display (or `cmd display set-user-preferred-display-mode 1920 1080 60.0`)
-  picks any mode of the monitor. Brightness follows the Android setting if the monitor supports DDC/CI.
+- **adb without a network** (ZCU104, userdebug builds): over the serial cable with `common/shared/adb_uart/pc/adb_uart.ps1` on a
+  Windows PC, about 270 KB/s, see the README in `common/shared/adb_uart`.
+- **Display**: 1280x720 by default; Settings > Display > Screen resolution (or `cmd display set-user-preferred-display-mode 1920 1080 60.0`)
+  picks any mode of the monitor. Without an answer to the dialog it goes back after 15 s. Full HD is slower than 1280x720: about 30
+  instead of 50 screen updates per second in the notification shade. Brightness follows the Android setting if the monitor supports DDC/CI.
 - **Screen recording / scrcpy** use the VCU encoder (with `zcu104_vcu` and `kv260_plc`): `adb shell screenrecord /sdcard/a.mp4`,
   or `scrcpy --tcpip=<board ip>`.
 - **R5 cores**: `rpu_tool` (userdebug) and the RpuDemo app; firmware in `common/shared/rpu/firmware`.

@@ -26,6 +26,8 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import com.amd.ui.Buttons;
+
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Random;
@@ -232,17 +234,17 @@ public class MainActivity extends Activity {
     }
 
     private Button button(String s, View.OnClickListener l) {
-        Button b = new Button(this);
-        b.setText(s);
-        b.setAllCaps(false);
-        b.setOnClickListener(l);
-        return b;
+        return Buttons.create(this, s, Buttons.NORMAL, l);
     }
 
     private LinearLayout row(View... views) {
         LinearLayout r = new LinearLayout(this);
         r.setOrientation(LinearLayout.HORIZONTAL);
-        for (View v : views) r.addView(v);
+        for (View v : views) {
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, -2);
+            p.setMargins(0, dp(4), dp(8), dp(4));
+            r.addView(v, p);
+        }
         return r;
     }
 

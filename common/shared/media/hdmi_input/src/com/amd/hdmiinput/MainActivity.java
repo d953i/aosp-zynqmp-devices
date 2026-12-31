@@ -48,6 +48,8 @@ import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 
+import com.amd.ui.Buttons;
+
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -104,10 +106,8 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         mStatus.setPadding(24, 16, 24, 16);
         root.addView(mStatus, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START));
 
-        mRecButton = new Button(this);
-        mRecButton.setText("Record");
+        mRecButton = Buttons.create(this, "Record", Buttons.MAIN, v -> toggleRecording());
         mRecButton.setEnabled(false);
-        mRecButton.setOnClickListener(v -> toggleRecording());
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.END);
         lp.setMargins(0, 0, 32, 32);
         root.addView(mRecButton, lp);

@@ -1,0 +1,66 @@
+Subject: [PATCH] Layout: centered and right-aligned text without a cut-off end
+
+Layout.draw() and getLineStartPos() placed centered text up to one pixel to the right of getLineLeft(), and TextView clips to
+the measured width: the last pixel column was missing. Visible at 160 dpi on letters without space at their right side, such
+as the last S of "SERVER ADDRESS" on a button. Two causes:
+- Since Android 15 the width of a line comes from the drawn letters (useBoundsForWidth) and is seldom a whole number.
+  TextView rounds it up, these two cut it off: 113.87 pixels in a view of 114 counted as 113. Right-aligned text too.
+- "& ~1" made the width of centered text even. Single-line text lies in a line of 1048576 pixels, and TextView scrolls to
+  getLineLeft(): with an odd width one pixel beside it.
+Round up (away from zero: text from right to left has a negative extent) and leave odd widths odd. The start is then the same
+as getLineLeft() for every width.
+
+---
+diff --git a/core/java/android/text/Layout.java b/core/java/android/text/Layout.java
+index 572bd1714..5997b37f8 100644
+--- a/core/java/android/text/Layout.java
++++ b/core/java/android/text/Layout.java
+@@ -907,7 +907,7 @@ public abstract class Layout {
+                     x = right - indentWidth - rightOverhang;
+                 }
+             } else {
+-                int max = (int)getLineExtent(lineNum, tabStops, false);
++                int max = roundUp(getLineExtent(lineNum, tabStops, false));
+                 if (align == Alignment.ALIGN_OPPOSITE) {
+                     if (dir == DIR_LEFT_TO_RIGHT) {
+                         indentWidth = -getIndentAdjust(lineNum, Alignment.ALIGN_RIGHT);
+@@ -918,7 +918,6 @@ public abstract class Layout {
+                     }
+                 } else { // Alignment.ALIGN_CENTER
+                     indentWidth = getIndentAdjust(lineNum, Alignment.ALIGN_CENTER);
+-                    max = max & ~1;
+                     x = ((right + left - max) >> 1) + indentWidth + leftOverhang;
+                 }
+             }
+@@ -1200,6 +1199,14 @@ public abstract class Layout {
+         return TextUtils.packRangeInLong(getLineForVertical(top), getLineForVertical(bottom));
+     }
+ 
++    /**
++     * AMD: the extent (negative from right to left) in whole pixels that hold all of the line, as TextView measures.
++     * Cut off or made even, centered text starts a pixel after getLineLeft() and TextView clips its end.
++     */
++    private static int roundUp(float extent) {
++        return (int) (extent < 0 ? Math.floor(extent) : Math.ceil(extent));
++    }
++
+     /**
+      * Return the start position of the line, given the left and right bounds of the margins.
+      *
+@@ -1240,7 +1247,7 @@ public abstract class Layout {
+                     tabStops = new TabStops(TAB_INCREMENT, tabSpans);
+                 }
+             }
+-            int max = (int)getLineExtent(line, tabStops, false);
++            int max = roundUp(getLineExtent(line, tabStops, false));
+             if (align == Alignment.ALIGN_OPPOSITE) {
+                 if (dir == DIR_LEFT_TO_RIGHT) {
+                     x = right - max + getIndentAdjust(line, Alignment.ALIGN_RIGHT);
+@@ -1249,7 +1256,6 @@ public abstract class Layout {
+                     x = left - max + getIndentAdjust(line, Alignment.ALIGN_LEFT);
+                 }
+             } else { // Alignment.ALIGN_CENTER
+-                max = max & ~1;
+                 x = (left + right - max) >> 1 + getIndentAdjust(line, Alignment.ALIGN_CENTER);
+             }
+         }

@@ -1,0 +1,186 @@
+Subject: [PATCH] drm: xlnx: zynqmp_dp: the monitor's modes on a forced connector
+
+A connector that is forced on (video=DP-1:1024x768@60e) runs without a
+monitor, for an LCD panel in the PL that shows the live output. Until now a
+fixed EDID (drm.edid_firmware) kept a connected monitor in the panel's mode
+as well.
+
+Without that EDID the monitor's own modes are offered now, so that user
+space can choose another one. Without a monitor only the mode of the video=
+option is valid, not the other fallback modes of a connector without EDID.
+
+An unplugged monitor was not reported. It is now, 2 s later, as a change
+event of a connector that stays connected: user space reads the modes again,
+finds only the panel's and goes back to it. The delay is for monitors that
+drop HPD for a moment. An EDID from a firmware file or from debugfs counts
+like the one of a monitor.
+---
+--- a/drivers/gpu/drm/xlnx/zynqmp_dp.c
++++ b/drivers/gpu/drm/xlnx/zynqmp_dp.c
+@@ -369,6 +369,9 @@
+  * @edid_missing: the last EDID read failed with HPD high, @edid_work is polling
+  * @edid_replug: report the connector as disconnected (short reconnect by @edid_work)
+  * @edid_fail: debugfs, EDID reads fail as if the monitor did not answer
++ * @edid_ok: the last EDID read gave an EDID (of a monitor, a firmware file or debugfs)
++ * @forced_alone: forced on and no monitor: only the mode of the video= option
++ * @unplug_work: tells user space that the monitor of a forced connector is gone
+  * @status: connection status
+  * @enabled: flag to indicate if the device is enabled
+  * @stream_mode: adjusted mode of the enabled display, to start the link of a monitor plugged in later
+@@ -391,6 +394,7 @@
+ 	struct work_struct hpd_work;
+ 	struct work_struct hpd_irq_work;
+ 	struct delayed_work edid_work;
++	struct delayed_work unplug_work;
+ 	struct completion aux_done;
+ 	struct mutex lock;
+ 
+@@ -409,6 +413,8 @@
+ 	bool edid_missing;
+ 	bool edid_replug;
+ 	bool edid_fail;
++	bool edid_ok;
++	bool forced_alone;
+ 	bool boot_picture;
+ 	struct clk *boot_clk;
+ 
+@@ -1544,14 +1550,24 @@
+ 	zynqmp_dp_aux_cleanup(dp);
+ }
+ 
++static bool zynqmp_dp_forced_mode(struct zynqmp_dp *dp, struct drm_cmdline_mode *cmdline);
++
+ static enum drm_mode_status
+ zynqmp_dp_bridge_mode_valid(struct drm_bridge *bridge,
+ 			    const struct drm_display_info *info,
+ 			    const struct drm_display_mode *mode)
+ {
+ 	struct zynqmp_dp *dp = bridge_to_dp(bridge);
++	struct drm_cmdline_mode cmdline;
+ 	int rate;
+ 
++	/* forced on without a monitor and without an EDID: only the mode of the video= option, the one the panel has */
++	if (READ_ONCE(dp->forced_alone) && !READ_ONCE(dp->edid_ok) &&
++	    zynqmp_dp_forced_mode(dp, &cmdline) && cmdline.specified &&
++	    (mode->hdisplay != cmdline.xres || mode->vdisplay != cmdline.yres ||
++	     (cmdline.refresh_specified && drm_mode_vrefresh(mode) != cmdline.refresh)))
++		return MODE_PANEL;
++
+ 	if (mode->clock > ZYNQMP_MAX_FREQ) {
+ 		dev_dbg(dp->dev, "filtered mode %s for high pixel rate\n",
+ 			mode->name);
+@@ -1576,9 +1592,9 @@
+ 
+ /*
+  * The connector is forced on (video=<connector>:<mode>e): the display has to run without a monitor too, for example
+- * for an LCD panel in the PL that shows the live output of the display controller.
++ * for an LCD panel in the PL that shows the live output of the display controller. @cmdline: the video= option.
+  */
+-static bool zynqmp_dp_forced_on(struct zynqmp_dp *dp)
++static bool zynqmp_dp_forced_mode(struct zynqmp_dp *dp, struct drm_cmdline_mode *cmdline)
+ {
+ 	struct drm_connector_list_iter iter;
+ 	struct drm_connector *connector;
+@@ -1592,6 +1608,8 @@
+ 		if (drm_connector_has_possible_encoder(connector, dp->bridge.encoder) &&
+ 		    (connector->force == DRM_FORCE_ON ||
+ 		     connector->force == DRM_FORCE_ON_DIGITAL)) {
++			if (cmdline)
++				*cmdline = connector->cmdline_mode;
+ 			forced = true;
+ 			break;
+ 		}
+@@ -1601,6 +1619,11 @@
+ 	return forced;
+ }
+ 
++static bool zynqmp_dp_forced_on(struct zynqmp_dp *dp)
++{
++	return zynqmp_dp_forced_mode(dp, NULL);
++}
++
+ /* Wake the monitor, train the link (both only with a monitor) and start the main stream */
+ static void zynqmp_dp_link_start(struct zynqmp_dp *dp)
+ {
+@@ -1913,6 +1936,7 @@
+ 					       drm_dp_max_lane_count(dp->dpcd),
+ 					       dp->num_lanes);
+ 
++		WRITE_ONCE(dp->forced_alone, false);
+ 		dp->status = connector_status_connected;
+ 		return connector_status_connected;
+ 	}
+@@ -2059,6 +2083,7 @@
+ 	if (i)
+ 		dev_info(dp->dev, "EDID %s after %u retries\n", drm_edid ? "read" : "not read", i);
+ 
++	WRITE_ONCE(dp->edid_ok, !!drm_edid);
+ 	if (drm_edid) {
+ 		WRITE_ONCE(dp->edid_missing, false);
+ 	} else if (!READ_ONCE(dp->edid_missing) && zynqmp_dp_hpd_high(dp)) {
+@@ -2672,6 +2697,27 @@
+ 	zynqmp_dp_write(dp, ZYNQMP_DP_INT_DS, ZYNQMP_DP_INT_VBLANK_START);
+ }
+ 
++/*
++ * Forced on and the monitor is gone: the connector stays connected, but its modes are now those of the panel. A change
++ * event makes user space read them again. Not at once: some monitors drop HPD for a moment when they wake up or when
++ * the mode changes, and the display goes on without them.
++ */
++#define ZYNQMP_DP_UNPLUG_MS				2000
++
++static void zynqmp_dp_unplug_work_func(struct work_struct *work)
++{
++	struct zynqmp_dp *dp = container_of(to_delayed_work(work), struct zynqmp_dp, unplug_work);
++
++	scoped_guard(mutex, &dp->lock) {
++		if (dp->status == connector_status_connected || READ_ONCE(dp->forced_alone))
++			return;
++		WRITE_ONCE(dp->forced_alone, true);
++	}
++
++	dev_info(dp->dev, "monitor unplugged, the display goes on with its own mode\n");
++	drm_bridge_hpd_notify(&dp->bridge, connector_status_connected);
++}
++
+ static void zynqmp_dp_hpd_work_func(struct work_struct *work)
+ {
+ 	struct zynqmp_dp *dp = container_of(work, struct zynqmp_dp, hpd_work);
+@@ -2684,9 +2730,12 @@
+ 		status = __zynqmp_dp_bridge_detect(dp);
+ 
+ 		if (zynqmp_dp_forced_on(dp)) {
+-			/* unplugged: the display goes on, nobody is told */
+-			if (status != connector_status_connected)
++			/* unplugged: the display goes on, user space gets the shorter mode list a little later */
++			if (status != connector_status_connected) {
++				mod_delayed_work(system_wq, &dp->unplug_work,
++						 msecs_to_jiffies(ZYNQMP_DP_UNPLUG_MS));
+ 				return;
++			}
+ 			zynqmp_dp_forced_plug(dp);
+ 		}
+ 	}
+@@ -2780,12 +2829,14 @@
+ 	dp->dev = &pdev->dev;
+ 	dp->dpsub = dpsub;
+ 	dp->status = connector_status_disconnected;
++	dp->forced_alone = true;
+ 	mutex_init(&dp->lock);
+ 	init_completion(&dp->aux_done);
+ 
+ 	INIT_WORK(&dp->hpd_work, zynqmp_dp_hpd_work_func);
+ 	INIT_WORK(&dp->hpd_irq_work, zynqmp_dp_hpd_irq_work_func);
+ 	INIT_DELAYED_WORK(&dp->edid_work, zynqmp_dp_edid_work_func);
++	INIT_DELAYED_WORK(&dp->unplug_work, zynqmp_dp_unplug_work_func);
+ 
+ 	/* Acquire all resources (IOMEM, IRQ and PHYs). */
+ 	dp->iomem = devm_platform_ioremap_resource_byname(pdev, "dp");
+@@ -2886,6 +2937,7 @@
+ 	cancel_work_sync(&dp->hpd_irq_work);
+ 	cancel_work_sync(&dp->hpd_work);
+ 	cancel_delayed_work_sync(&dp->edid_work);
++	cancel_delayed_work_sync(&dp->unplug_work);
+ 
+ 	zynqmp_dp_write(dp, ZYNQMP_DP_TRANSMITTER_ENABLE, 0);
+ 	zynqmp_dp_write(dp, ZYNQMP_DP_INT_DS, 0xffffffff);

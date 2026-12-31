@@ -7,7 +7,10 @@ android_app {
     platform_apis: true,
     certificate: "platform",
     system_ext_specific: true,
-    static_libs: ["vendor.amd.hardware.rpu-V1-java"],
+    static_libs: [
+        "amd-ui",
+        "vendor.amd.hardware.rpu-V1-java",
+    ],
     optimize: {
         enabled: false,
     },

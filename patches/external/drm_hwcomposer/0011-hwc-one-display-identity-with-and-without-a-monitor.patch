@@ -1,0 +1,45 @@
+Subject: hwc: one display identity with and without a monitor
+
+SurfaceFlinger makes the identity of a display from its EDID, or a fixed one if there is none when it starts. Android stores
+the chosen resolution and the brightness under it. A board with a forced connector (for an LCD behind the PL, which always
+needs a picture) starts with or without a monitor, so a resolution that was chosen after the monitor had been plugged
+in was gone after a restart with the monitor.
+
+vendor.hwc.drm.fixed_display_id=1: report no identification data, the display always has the fixed identity.
+--- a/hwc3/ComposerClient.cpp
++++ b/hwc3/ComposerClient.cpp
+@@ -495,7 +495,9 @@
+   }
+ 
+   id->port = static_cast<int8_t>(display->GetPort());
+-  id->data = display->GetRawEdid();
++  if (!::android::drm_hwcomposer::Properties::FixedDisplayId()) {
++    id->data = display->GetRawEdid();
++  }
+   if (id->data.empty()) {
+     return ToBinderStatus(hwc3::Error::kUnsupported);
+   }
+--- a/utils/properties.cpp
++++ b/utils/properties.cpp
+@@ -179,6 +179,10 @@
+   return {buf};
+ }
+ 
++auto Properties::FixedDisplayId() -> bool {
++  return (property_get_bool("vendor.hwc.drm.fixed_display_id", 0) != 0);
++}
++
+ auto Properties::KeepBootPicture() -> bool {
+   return (property_get_bool("vendor.hwc.drm.keep_boot_picture", 0) != 0);
+ }
+--- a/utils/properties.h
++++ b/utils/properties.h
+@@ -34,6 +34,8 @@
+   static auto PreferredMode() -> std::string;
+   /* vendor.hwc.drm.keep_boot_picture: the display is switched on by the first frame, not before it */
+   static auto KeepBootPicture() -> bool;
++  /* vendor.hwc.drm.fixed_display_id: do not give the framework the EDID, see ComposerClient */
++  static auto FixedDisplayId() -> bool;
+   static auto UseOverlayPlanes() -> bool;
+   static auto ScaleWithGpu() -> bool;
+   static auto EnableVirtualDisplay() -> bool;

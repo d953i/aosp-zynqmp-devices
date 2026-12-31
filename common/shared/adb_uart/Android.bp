@@ -1,0 +1,15 @@
+// Copyright (C) 2026 Dmitriy Ivashin
+// SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
+//
+// adb over a UART, for the time without a network: adb_uart.c on the board, pc/adb_uart.ps1 on the PC (README.md)
+cc_binary {
+    name: "adb_uart",
+    vendor: true,
+    srcs: ["adb_uart.c"],
+    shared_libs: ["liblog"],
+    init_rc: ["vendor.adb_uart.rc"],
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
+}

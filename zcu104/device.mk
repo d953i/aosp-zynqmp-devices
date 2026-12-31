@@ -40,6 +40,9 @@ $(call inherit-product, device/amd/common/shared/rpu/device.mk)
 # Board ID EEPROM (at24): the vendor.amd.hardware.eeprom HAL and eeprom_tool
 $(call inherit-product, device/amd/common/shared/eeprom/device.mk)
 
+# adb over the second USB serial port (PS UART1), for the time without a network
+$(call inherit-product, device/amd/common/shared/adb_uart/device.mk)
+
 # Device name = model + the boot firmware's PL design and bitstream build time (Settings > About)
 $(call inherit-product, device/amd/common/shared/pl_info/device.mk)
 

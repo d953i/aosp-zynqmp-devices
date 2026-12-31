@@ -35,6 +35,8 @@ import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import com.amd.ui.Buttons;
+
 import java.util.Date;
 
 public class MainActivity extends Activity {
@@ -104,11 +106,15 @@ public class MainActivity extends Activity {
         mProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         mProgress.setMax(1000);
         l.addView(mProgress);
-        mInstall = button(l, "Install", v -> install());
-        mCancel = button(l, "Cancel", v -> mEngine.cancel());
-        mRestart = button(l, "Restart now", v -> getSystemService(PowerManager.class).reboot(null));
-        mCheck = button(l, "Check for updates", v -> check());
-        mServer = button(l, "Server address", v -> askServer());
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setPadding(0, pad, 0, 0);
+        l.addView(buttons);
+        mInstall = button(buttons, "Install", Buttons.MAIN, v -> install());
+        mCancel = button(buttons, "Cancel", Buttons.NORMAL, v -> mEngine.cancel());
+        mRestart = button(buttons, "Restart now", Buttons.MAIN,
+                v -> getSystemService(PowerManager.class).reboot(null));
+        mCheck = button(buttons, "Check for updates", Buttons.MAIN, v -> check());
+        mServer = button(buttons, "Server address", Buttons.NORMAL, v -> askServer());
         ScrollView s = new ScrollView(this);
         s.addView(l);
         s.setOnApplyWindowInsetsListener((v, in) -> {
@@ -188,14 +194,12 @@ public class MainActivity extends Activity {
         return t;
     }
 
-    private Button button(LinearLayout l, String label, View.OnClickListener c) {
-        Button b = new Button(this);
-        b.setText(label);
-        b.setOnClickListener(c);
-        int pad = (int) (16 * getResources().getDisplayMetrics().density);
-        b.setPadding(pad, b.getPaddingTop(), pad, b.getPaddingBottom());
-        l.addView(b, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT));
+    private Button button(LinearLayout l, String label, int kind, View.OnClickListener c) {
+        Button b = Buttons.create(this, label, kind, c);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        p.setMarginEnd((int) (8 * getResources().getDisplayMetrics().density));
+        l.addView(b, p);
         return b;
     }
 
@@ -219,7 +223,8 @@ public class MainActivity extends Activity {
         e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         e.setHint("http://192.168.1.10:8090");
         e.setText(server());
-        new AlertDialog.Builder(this).setTitle("OTA server").setView(e)
+        int side = (int) (20 * getResources().getDisplayMetrics().density);     // in line with the title
+        new AlertDialog.Builder(this).setTitle("OTA server").setView(e, side, 0, side, 0)
                 .setPositiveButton(android.R.string.ok, (d, w) -> {
                     mPrefs.edit().putString(SERVER, e.getText().toString().trim()).apply();
                     check();
@@ -336,6 +341,7 @@ public class MainActivity extends Activity {
         mCancel.setVisibility(busy ? View.VISIBLE : View.GONE);
         mRestart.setVisibility(done ? View.VISIBLE : View.GONE);
         mCheck.setVisibility(idle ? View.VISIBLE : View.GONE);
+        if (idle) Buttons.style(mCheck, mUpdate == null ? Buttons.MAIN : Buttons.NORMAL);      // "Install" is the main one
         mCheck.setEnabled(!mChecking);
         mServer.setVisibility(idle ? View.VISIBLE : View.GONE);
     }

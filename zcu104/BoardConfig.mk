@@ -18,6 +18,9 @@ include device/amd/common/shared/rpu/BoardConfig.mk
 # Board ID EEPROM: the vendor.amd.hardware.eeprom HAL's sepolicy and compatibility matrix
 include device/amd/common/shared/eeprom/BoardConfig.mk
 
+# adb over PS UART1: sepolicy
+include device/amd/common/shared/adb_uart/BoardConfig.mk
+
 # PL design of the build (ZCU104_PL, written by a17_4_kernel.sh): with the VCU, the Codec2 V4L2 service's sepolicy
 -include vendor/amd/zcu104/kernel/pl.mk
 # (zcu104_vcu and AMD's HDMI TRD zcu104_trd both have the VCU)

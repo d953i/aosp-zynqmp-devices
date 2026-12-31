@@ -1,0 +1,10 @@
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
+# ZCU104: PS UART1 (USB serial interface C, Windows COM port after the console's). Debug builds only, as adb over Ethernet.
+service vendor.adb_uart /vendor/bin/adb_uart /dev/ttyPS1 3000000
+    user system
+    group system inet
+    disabled
+
+on property:ro.debuggable=1
+    start vendor.adb_uart
