@@ -1,20 +1,20 @@
 {
   "product": "kv260",
   "pl": "plc",
-  "version": "20261229.180107",
-  "timestamp": 1798567267,
+  "version": "20270101.030015",
+  "timestamp": 1798772415,
   "android": "17 QPR2",
   "security_patch": "2026-12-05",
-  "notes": "Release 2026-12-r5",
-  "file": "kv260-plc-20261229.180107.zip",
-  "file_size": 1050738293,
+  "notes": "Release 2026-12-r7",
+  "file": "kv260-plc-20270101.030015.zip",
+  "file_size": 1055841541,
   "payload_offset": 3373,
-  "payload_size": 1050732086,
+  "payload_size": 1055835334,
   "payload_properties": [
-    "FILE_HASH=SkCB3cNt9DOUVgwXx1VpNuxBBr6mnNGayeQrlr3ePpA=",
-    "FILE_SIZE=1050732086",
-    "METADATA_HASH=DXKArbYLU4ra74Zlnhd+C7pbgkHE+LEfodv6NHUG+Vg=",
-    "METADATA_SIZE=11579"
+    "FILE_HASH=C2Ogpkp14W79qSiHqUj+lEh+/2RSyrHD9y1JRih2ygs=",
+    "FILE_SIZE=1055835334",
+    "METADATA_HASH=lXOjGvgAEyeriygd+/W3Qszi1uTY8E47ICjZppbU9Zg=",
+    "METADATA_SIZE=11691"
   ],
-  "url": "https://github.com/d953i/aosp-zynqmp-devices/releases/download/kv260-android17-qpr2-2026-12-r5/kv260-plc-20261229.180107.zip"
+  "url": "https://github.com/d953i/aosp-zynqmp-devices/releases/download/kv260-android17-qpr2-2026-12-r7/kv260-plc-20270101.030015.zip"
 }

@@ -1,20 +1,20 @@
 {
   "product": "zcu104",
   "pl": "none",
-  "version": "20261229.182627",
-  "timestamp": 1798568787,
+  "version": "20270101.032044",
+  "timestamp": 1798773644,
   "android": "17 QPR2",
   "security_patch": "2026-12-05",
-  "notes": "Release 2026-12-r5",
-  "file": "zcu104-none-20261229.182627.zip",
-  "file_size": 1020579147,
+  "notes": "Release 2026-12-r7",
+  "file": "zcu104-none-20270101.032044.zip",
+  "file_size": 1025702556,
   "payload_offset": 3392,
-  "payload_size": 1020572921,
+  "payload_size": 1025696330,
   "payload_properties": [
-    "FILE_HASH=+72RRtcCGNLZn2B0KiH+c7ycFgoYhWj1LW2ZFOmGLBk=",
-    "FILE_SIZE=1020572921",
-    "METADATA_HASH=bHgdnDuAKGbu/f8wIQywUDBKpZXxgsziQo1U/nUU8Kc=",
-    "METADATA_SIZE=11404"
+    "FILE_HASH=JKYAEGVZw2W52hhO8G2nWJeP9Uu55QV+nzhQ6PE0xQM=",
+    "FILE_SIZE=1025696330",
+    "METADATA_HASH=UyoQLQiCQJFKMU1q19GzEMqocGaP3vJKjxHiGEVoc70=",
+    "METADATA_SIZE=11405"
   ],
-  "url": "https://github.com/d953i/aosp-zynqmp-devices/releases/download/zcu104-android17-qpr2-2026-12-r5/zcu104-none-20261229.182627.zip"
+  "url": "https://github.com/d953i/aosp-zynqmp-devices/releases/download/zcu104-android17-qpr2-2026-12-r7/zcu104-none-20270101.032044.zip"
 }
