@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright (C) 2026 Dmitriy Ivashin
+     SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial -->
+<resources>
+    <!-- hotspot on the USB adapter -->
+    <string-array name="config_tether_wifi_regexs">
+        <item>"wlan\\d"</item>
+    </string-array>
+</resources>

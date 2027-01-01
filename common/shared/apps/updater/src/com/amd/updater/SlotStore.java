@@ -22,6 +22,7 @@ public class SlotStore extends BroadcastReceiver {
     @Override
     public void onReceive(Context c, Intent i) {
         if (!Intent.ACTION_BOOT_COMPLETED.equals(i.getAction())) return;
+        WifiDefault.apply(c);
         Slots s = load(c);
         Log.i(TAG, "started from slot " + s.current + "; slot " + s.other() + ": " + s.state(s.other())
                 + " " + s.build(s.other()));

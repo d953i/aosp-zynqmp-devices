@@ -135,7 +135,9 @@
 		 */
 		pl_compositor@80110000 {
 			compatible = "aosp,pl-compositor";
-			reg = <0x0 0x80110000 0x0 0x10000>;
+			/* the core; the PS port it reads memory through (AFIFM of S_AXI_HPC1_FPD): the driver raises its priority */
+			reg = <0x0 0x80110000 0x0 0x10000>,
+			      <0x0 0xfd370000 0x0 0x1000>;
 			interrupts = <0 91 4>;
 			clocks = <&zynqmp_clk DP_VIDEO_REF>;
 			clock-names = "pclk";

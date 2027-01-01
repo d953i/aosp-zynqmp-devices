@@ -1,0 +1,74 @@
+Subject: [PATCH] wifi: rtw88: usb: cancel waiting transmissions when the chip stops
+
+The URBs of transmitted frames were not tracked. When the interface went down
+while the chip did not take data any more (a hotspot stopped after a long
+load), they stayed queued on the bulk endpoint, and the firmware of the next
+start waited behind them:
+
+  error beacon valid
+  failed to download rsvd page
+  failed to download firmware
+
+Every further start failed too, until the driver was bound again. Anchor the
+URBs, and cancel them and the frames still in the queues when the chip stops,
+and once more before it is started.
+---
+--- a/drivers/net/wireless/realtek/rtw88/usb.c
++++ b/drivers/net/wireless/realtek/rtw88/usb.c
+@@ -382,7 +382,10 @@
+ 
+ 	usb_fill_bulk_urb(urb, usbd, pipe, skb->data, skb->len, cb, context);
+ 	urb->transfer_flags |= URB_ZERO_PACKET;
++	usb_anchor_urb(urb, &rtwusb->tx_submitted);
+ 	ret = usb_submit_urb(urb, GFP_ATOMIC);
++	if (ret)
++		usb_unanchor_urb(urb);
+ 
+ 	usb_free_urb(urb);
+ 
+@@ -829,7 +832,11 @@
+ 
+ static int rtw_usb_setup(struct rtw_dev *rtwdev)
+ {
+-	/* empty function for rtw_hci_ops */
++	struct rtw_usb *rtwusb = rtw_get_usb_priv(rtwdev);
++
++	/* left over from a start that failed */
++	usb_kill_anchored_urbs(&rtwusb->tx_submitted);
++
+ 	return 0;
+ }
+ 
+@@ -840,6 +847,14 @@
+ 
+ static void rtw_usb_stop(struct rtw_dev *rtwdev)
+ {
++	struct rtw_usb *rtwusb = rtw_get_usb_priv(rtwdev);
++
++	/* What the chip did not take before it is switched off would stay in
++	 * front of the firmware at the next start.
++	 */
++	cancel_work_sync(&rtwusb->tx_work);
++	rtw_usb_tx_queue_purge(rtwusb);
++	usb_kill_anchored_urbs(&rtwusb->tx_submitted);
+ }
+ 
+ static void rtw_usb_deep_ps(struct rtw_dev *rtwdev, bool enter)
+@@ -1033,6 +1048,7 @@
+ 		skb_queue_head_init(&rtwusb->tx_queue[i]);
+ 
+ 	INIT_WORK(&rtwusb->tx_work, rtw_usb_tx_handler);
++	init_usb_anchor(&rtwusb->tx_submitted);
+ 
+ 	return 0;
+ }
+--- a/drivers/net/wireless/realtek/rtw88/usb.h
++++ b/drivers/net/wireless/realtek/rtw88/usb.h
+@@ -79,6 +79,7 @@
+ 
+ 	struct sk_buff_head tx_queue[RTW_USB_EP_MAX];
+ 	struct work_struct tx_work;
++	struct usb_anchor tx_submitted;
+ 
+ 	struct rx_usb_ctrl_block rx_cb[RTW_USB_RXCB_NUM];
+ 	struct sk_buff_head rx_queue;

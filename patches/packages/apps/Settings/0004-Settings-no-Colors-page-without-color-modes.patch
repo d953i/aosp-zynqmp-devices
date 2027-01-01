@@ -1,0 +1,17 @@
+Subject: [PATCH] Settings: no Colors page without color modes to choose
+
+Display > Colors was there whenever SurfaceFlinger manages colors. Without
+entries in config_availableColorModes the page has only the preview pictures
+and nothing to choose: leave it out.
+---
+--- a/src/com/android/settings/display/ColorModePreferenceController.java
++++ b/src/com/android/settings/display/ColorModePreferenceController.java
+@@ -55,6 +55,8 @@
+     public int getAvailabilityStatus() {
+         return mContext.getSystemService(ColorDisplayManager.class)
+                 .isDeviceColorManaged()
++                && mContext.getResources().getIntArray(
++                        com.android.internal.R.array.config_availableColorModes).length > 0
+                 && !ColorDisplayManager.areAccessibilityTransformsEnabled(mContext) ?
+                 AVAILABLE : DISABLED_FOR_USER;
+     }

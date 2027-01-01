@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright (C) 2026 Dmitriy Ivashin
+     SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial -->
+<resources>
+    <!-- "Safety & emergency": its data comes from the EmergencyInfo app of phones (emergency gesture, emergency number), which
+         a board without telephony does not have. The page closed with "Unknown authority com.android.emergency.gesture". -->
+    <bool name="config_show_emergency_settings">false</bool>
+    <bool name="config_show_emergency_gesture_settings">false</bool>
+</resources>

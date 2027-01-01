@@ -8,6 +8,8 @@
     <!-- Android 17: without it connections to an address on the LAN time out. Granted by default-permissions-updater.xml -->
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <uses-permission android:name="android.permission.REBOOT" />
+    <!-- WifiDefault -->
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
     <!-- SlotStore notes the running build at every start -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 

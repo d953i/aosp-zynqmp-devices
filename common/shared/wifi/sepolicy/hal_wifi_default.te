@@ -1,0 +1,5 @@
+# Copyright (C) 2026 Dmitriy Ivashin
+# SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
+# libwifi-hal-emu reads the interfaces through rtnetlink (as cuttlefish)
+allow hal_wifi_default self:netlink_route_socket { create bind write read nlmsg_read nlmsg_readpriv };
+set_prop(hal_wifi_default, vendor_wlan_versions_prop)

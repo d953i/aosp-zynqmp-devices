@@ -87,6 +87,8 @@ BOARD_BOOTCONFIG += androidboot.verifiedbootstate=orange
 BOARD_BOOTCONFIG += androidboot.audio.tinyalsa.simulate_input=true
 
 BOARD_SEPOLICY_DIRS += device/amd/common/sepolicy
+# Wi-Fi with a USB adapter: supplicant, hostapd, HAL library, sepolicy
+include device/amd/common/shared/wifi/BoardConfig.mk
 DEVICE_MANIFEST_FILE := device/amd/common/manifest.xml
 
 # Graphics: drm_hwcomposer (composer3) + GloDroid minigbm + Mesa lima on the Mali-400 MP2 (default), or

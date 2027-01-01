@@ -40,6 +40,11 @@
  * An LVDS panel whose clock was off needs some time with the clock before the first line: else it shows the first
  * frame at a random height, with a bright half line on top (4 frames: 3 of 11 times, 10 frames: never). Default 0.
  *
+ * Optional second reg entry (2026-12-30): the PS registers of the port the core reads memory through (AFIFM, S_AXI_HPC1_FPD:
+ * 0xfd370000). The driver then gives its reads the highest priority, and the fetch budget is higher (fetch_mbps).
+ * Optional "aosp,port-shared-with-rgba2nv12" (2026-12-31): the converter of the recordings reads through the same port (KV260).
+ * The higher budget then only applies while nobody has the converter open.
+ *
  * Buffer pool (2026-12-25, pool_mb): finding 3 MB of contiguous memory takes the kernel 2-18 ms, because it has to move
  * other pages out of the CMA area, and Android allocates three buffers each time a window is shown. The memory of freed
  * dumb buffers is therefore kept, cleared in the background and given to the next buffer of the same size.
@@ -64,6 +69,7 @@
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/pm.h>
+#include <linux/rgba2nv12.h>
 #include <linux/seq_file.h>
 #include <linux/shrinker.h>
 #include <linux/sizes.h>
@@ -150,10 +156,19 @@
  * Line fetch bandwidth: the rows of all visible layers of a line must be read within one line time. 128 bits at
  * 333 MHz (zcu104_vcu) is 5333 MB/s raw on HPC1, and the PS DDR has other traffic; a commit above the budget is
  * refused, so drm_hwcomposer composes more layers on the GPU instead of the display tearing.
+ * 2026-12-30: 3300 with the port's reads in the DDR controller's low latency class (priority 12-15 of 15). ZCU104, 1920x1080,
+ * video recording and four cores writing memory: no underrun in 609 frames, 2983 in 746 frames with priority 0. With 3600 and
+ * more, three layers next to a full width scaled one fit the budget but not the line: underruns with one busy core already.
  */
-static unsigned int fetch_mbps = 2400;
+// Off 2026-12-30 (depends on the priority of the port): static unsigned int fetch_mbps = 2400;
+#define PLC_FETCH_MBPS		2400
+#define PLC_FETCH_MBPS_PRIO	3300
+static unsigned int fetch_mbps;
 module_param(fetch_mbps, uint, 0644);
-MODULE_PARM_DESC(fetch_mbps, "Line fetch budget in MB/s for the atomic check (default 2400)");
+MODULE_PARM_DESC(fetch_mbps, "Line fetch budget in MB/s for the atomic check (default 0: 3300 with the read port's priority raised, else 2400)");
+
+#define PLC_AFI_RDQOS		0x08	/* AFIFM RDQoS: priority of the port's reads, used while RDCTRL.FABRIC_QOS_EN is 0 */
+#define PLC_AFI_RDQOS_MAX	0xf
 
 static int start_frames = -1;
 module_param(start_frames, int, 0644);
@@ -231,6 +246,8 @@ struct plc_device {
 	struct drm_device drm;
 	struct device *dev;
 	void __iomem *regs;
+	void __iomem *afi;			/* registers of the PS port the core reads through, or NULL */
+	bool port_shared;			/* DT: rgba2nv12 reads through the same port */
 	struct clk *pclk;
 	bool pclk_on;
 	unsigned int num_layers;
@@ -283,6 +300,30 @@ static void plc_set_ctrl(struct plc_device *plc, u32 set, u32 clear, bool commit
 	plc->ctrl = (plc->ctrl & ~clear) | set;
 	plc_write(plc, PLC_CTRL, plc->ctrl | (commit ? PLC_CTRL_COMMIT : 0));
 	spin_unlock_irqrestore(&plc->ctrl_lock, flags);
+}
+
+/* Reads of the display first: a line that comes late is a glitch on the screen, everybody else only waits */
+static void plc_raise_priority(struct plc_device *plc)
+{
+	if (plc->afi)
+		writel(PLC_AFI_RDQOS_MAX, plc->afi + PLC_AFI_RDQOS);
+}
+
+static unsigned int plc_fetch_mbps(struct plc_device *plc)
+{
+	unsigned int mbps = READ_ONCE(fetch_mbps);
+
+	// Off 2026-12-31 (shared port): return mbps ? mbps : plc->afi ? PLC_FETCH_MBPS_PRIO : PLC_FETCH_MBPS;
+	if (mbps)
+		return mbps;
+	/*
+	 * The priority helps against the other ports, not against the converter on the same one: it takes up to half of the
+	 * port. KV260, 1920x1080, recording while apps open and close: 0 underruns in 1660 frames with 2400, 47 in 1578
+	 * with 2700, 68 in 1725 with 3300.
+	 */
+	if (!plc->afi || (plc->port_shared && rgba2nv12_active()))
+		return PLC_FETCH_MBPS;
+	return PLC_FETCH_MBPS_PRIO;
 }
 
 /* ---------------------------------------------------------------------------------------------- planes */
@@ -646,7 +687,9 @@ static int plc_crtc_atomic_check(struct drm_crtc *crtc, struct drm_atomic_state 
 	const struct drm_display_mode *m = &cs->adjusted_mode;
 	const struct drm_plane_state *ps;
 	struct drm_plane *plane;
-	u64 bytes = 0, budget;
+	// Off 2026-12-30 (the sum of all planes, also of those that never share a line): u64 bytes = 0, budget;
+	u64 cost[PLC_MAX_LAYERS], bytes = 0, budget;
+	int y1[PLC_MAX_LAYERS], y2[PLC_MAX_LAYERS], n = 0, i, j;
 
 	if (!cs->active || !m->clock)
 		return 0;
@@ -667,9 +710,26 @@ static int plc_crtc_atomic_check(struct drm_crtc *crtc, struct drm_atomic_state 
 
 		plc_get_src(ps, &s);
 		plc_row_cost(ps, &s, &pixels, &b);
-		bytes += b;
+		// Off 2026-12-30: bytes += b;
+		if (WARN_ON_ONCE(n == PLC_MAX_LAYERS))
+			return -EINVAL;
+		cost[n] = b;
+		y1[n] = ps->dst.y1;
+		y2[n++] = ps->dst.y2;
 	}
-	budget = div_u64((u64)fetch_mbps * 1000 * m->htotal, m->clock);
+	/*
+	 * 2026-12-30: the most expensive line counts, not all planes together: status bar and taskbar are at opposite ends
+	 * of the screen. The planes of a line only grow at a plane's first line, so these are the lines to look at.
+	 */
+	for (i = 0; i < n; i++) {
+		u64 line = 0;
+
+		for (j = 0; j < n; j++)
+			if (y1[j] <= y1[i] && y1[i] < y2[j])
+				line += cost[j];
+		bytes = max(bytes, line);
+	}
+	budget = div_u64((u64)plc_fetch_mbps(to_plc(crtc->dev)) * 1000 * m->htotal, m->clock);
 	if (bytes > budget) {
 		drm_dbg_kms(crtc->dev, "%llu bytes per line, %llu fit in a line time\n", bytes, budget);
 		return -EINVAL;
@@ -772,6 +832,8 @@ static void plc_crtc_atomic_enable(struct drm_crtc *crtc, struct drm_atomic_stat
 	struct drm_display_mode *m = &crtc->state->adjusted_mode;
 	u32 out = plc->output;
 	int ret;
+
+	plc_raise_priority(plc);	/* again after a suspend that switched the PS registers off */
 
 	if (m->flags & DRM_MODE_FLAG_NHSYNC && !plc->sync_active_high)
 		out |= PLC_OUTPUT_HNEG;
@@ -956,6 +1018,8 @@ static int plc_status_show(struct seq_file *m, void *data)
 		   st, st & PLC_STATUS_UNDERRUN ? " underrun" : "", st & PLC_STATUS_AXI_ERR ? " axi-error" : "");
 	seq_printf(m, "frames %u\nunderruns %u\naxi_error_interrupts %d\n", plc_read(plc, PLC_FRAMES),
 		   plc_read(plc, PLC_UNDERRUNS), atomic_read(&plc->axi_errors));
+	seq_printf(m, "fetch_mbps %u\nread_priority %d\n", plc_fetch_mbps(plc),
+		   plc->afi ? (int)(readl(plc->afi + PLC_AFI_RDQOS) & 0xf) : -1);
 	seq_printf(m, "pool_kb %zu\npool_hits %u\npool_misses %u\n", READ_ONCE(plc->pool.bytes) >> 10,
 		   READ_ONCE(plc->pool.hits), READ_ONCE(plc->pool.misses));
 	return 0;
@@ -1394,6 +1458,11 @@ static int plc_probe(struct platform_device *pdev)
 	plc->regs = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(plc->regs))
 		return PTR_ERR(plc->regs);
+	if (platform_get_resource(pdev, IORESOURCE_MEM, 1)) {
+		plc->afi = devm_platform_ioremap_resource(pdev, 1);
+		if (IS_ERR(plc->afi))
+			return PTR_ERR(plc->afi);
+	}
 	id = plc_read(plc, PLC_ID);
 	if (id != PLC_ID_VALUE)
 		return dev_err_probe(dev, -ENODEV, "ID %08x, not a pl_compositor\n", id);
@@ -1410,8 +1479,11 @@ static int plc_probe(struct platform_device *pdev)
 	if (of_property_read_bool(dev->of_node, "aosp,lsb-align"))
 		plc->output |= PLC_OUTPUT_LSB;
 	plc->sync_active_high = of_property_read_bool(dev->of_node, "aosp,sync-active-high");
+	plc->port_shared = of_property_read_bool(dev->of_node, "aosp,port-shared-with-rgba2nv12");
 	of_property_read_u32(dev->of_node, "aosp,start-frames", &plc->start_frames);
 	of_property_read_u32(dev->of_node, "aosp,sync-frames", &plc->sync_frames);
+
+	plc_raise_priority(plc);
 
 	/* stopped, events cleared; with a boot picture: no interrupts, but running */
 	plc->boot_picture = plc_boot_picture_on(plc);

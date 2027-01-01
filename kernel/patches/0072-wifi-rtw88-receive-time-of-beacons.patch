@@ -1,0 +1,23 @@
+Subject: [PATCH] wifi: rtw88: report when a beacon or probe response was received
+
+rtw88 leaves boottime_ns of the receive status empty, so cfg80211 has no
+NL80211_BSS_LAST_SEEN_BOOTTIME for its scan results. Android then takes the
+TSF of the access point (the time since that access point started) as the time
+the network was seen and drops results that look older than the scan: an
+access point or a hotspot that was started after the board never appears in
+the list and saved networks do not reconnect.
+
+Set the time for beacons and probe responses, as rtw89 does.
+---
+--- a/drivers/net/wireless/realtek/rtw88/rx.c
++++ b/drivers/net/wireless/realtek/rtw88/rx.c
+@@ -207,6 +207,9 @@
+ 	if (rtw_fw_feature_check(&rtwdev->fw, FW_FEATURE_SCAN_OFFLOAD) &&
+ 	    test_bit(RTW_FLAG_SCANNING, rtwdev->flags))
+ 		rtw_set_rx_freq_by_pktstat(pkt_stat, rx_status);
++	if (ieee80211_is_beacon(hdr->frame_control) ||
++	    ieee80211_is_probe_resp(hdr->frame_control))
++		rx_status->boottime_ns = ktime_get_boottime_ns();
+ 	if (pkt_stat->crc_err)
+ 		rx_status->flag |= RX_FLAG_FAILED_FCS_CRC;
+ 	if (pkt_stat->decrypted)

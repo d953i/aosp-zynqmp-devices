@@ -122,6 +122,7 @@ decode them (CPU only); details in [PL design `zcu104_vcu`](#pl-design-zcu104_vc
 | **Cortex-R5F** | both cores as remoteproc, core 0 with rpmsg firmware, AIDL HAL `vendor.amd.hardware.rpu` |
 | **Board EEPROM** | board serial number as the Android serial number (`adb devices`, Settings); AIDL HAL |
 | **Ethernet** | GEM3 1 Gbit/s, DHCP; MAC address from the board EEPROM; adb over TCP |
+| **Wi-Fi** (USB adapter) | adapters with Realtek RTL8812BU / RTL8822BU, tested with a TP-Link Archer T3U: 802.11ac, 2.4 and 5 GHz, also as a hotspot; works next to Ethernet ([6](#6-using-the-board)) |
 | **USB 3.0 host** | keyboard, mouse, storage, UVC webcams (external camera provider) |
 | **Touch screens** (USB) | a touch also wakes the screen from sleep, as the power key does |
 | **M.2 SATA** | Android on an SSD, fastboot writes it over Ethernet |
@@ -603,19 +604,25 @@ kv260` update a card in a card reader.
 - **adb without a network** (ZCU104, userdebug builds): over the serial cable with `common/shared/adb_uart/pc/adb_uart.ps1` on a
   Windows PC, about 270 KB/s, see the README in `common/shared/adb_uart`.
 - **Display**: 1280x720 by default; Settings > Display > Screen resolution (or `cmd display set-user-preferred-display-mode 1920 1080 60.0`)
-  picks any mode of the monitor. Without an answer to the dialog it goes back after 15 s. Full HD is slower than 1280x720: about 30
-  instead of 50 screen updates per second in the notification shade. Brightness follows the Android setting if the monitor supports DDC/CI.
+  picks any mode of the monitor. Without an answer to the dialog it goes back after 15 s. Full HD is nearly as fast as 1280x720:
+  57 instead of 59 frames per second over all system animations. Brightness follows the Android setting if the monitor supports DDC/CI.
 - **Screen recording / scrcpy** use the VCU encoder (with `zcu104_vcu` and `kv260_plc`): `adb shell screenrecord /sdcard/a.mp4`,
   or `scrcpy --tcpip=<board ip>`.
+- **Wi-Fi**: plug the adapter into a USB port and switch Wi-Fi on in Settings > Network & internet. It connects also while
+  Ethernet is up; Ethernet stays the default network. About 200 Mbit/s between two boards on 5 GHz. The driver starts the
+  adapter in USB 2 mode and switches it to USB 3. After re-plugging it in the running system switch Wi-Fi off and on once.
+  A hotspot on 5 GHz needs the country first, because a board without a SIM does not know it:
+  `adb shell su 0 cmd wifi force-country-code enabled US` (your country; until the next restart). The 2.4 GHz hotspot works
+  without it. The adapter is either client or hotspot, not both at once.
 - **R5 cores**: `rpu_tool` (userdebug) and the RpuDemo app; firmware in `common/shared/rpu/firmware`.
 
 ## 7. Limitations
 
 - **No USB device mode:** the ZCU104's USB 3.0 port is wired as a host only (the same on the Kria KV260), so the
   board cannot be a USB device for a PC: adb and fastboot run over Ethernet (`adb connect <board ip>:5555`, fastboot
-  over UDP in U-Boot), not over a USB cable. A Wi-Fi dongle on a USB host port could carry adb too, but the image has
-  no Wi-Fi support yet (USB Wi-Fi drivers, Android Wi-Fi HAL).
-- **No Wi-Fi, Bluetooth or cellular** on the board itself; Ethernet is the only network.
+  over UDP in U-Boot), not over a USB cable. adb also runs over Wi-Fi.
+- **No Wi-Fi, Bluetooth or cellular** on the board itself: Wi-Fi only with a USB adapter whose driver is in the kernel (RTL8812BU /
+  RTL8822BU), without Wi-Fi Direct; Bluetooth is not supported.
 - **GPU:** the Mali-400 MP2 supports OpenGL ES 2.0 only (no ES 3.x, no Vulkan). Apps that need more fall back to
   software rendering (WebView, Chrome) or do not start.
 - **Boot:** the ZynqMP boot ROM cannot boot from SATA: BOOT.BIN is always on the microSD card, also when Android
@@ -670,7 +677,8 @@ Files with a licence notice of their own keep that licence (Apache-2.0 for Andro
 patches are under the licence of the project they change. Third-party binaries: the VCU
 firmware (`vendor/amd/common/firmware/vcu`, Allegro DVT / AMD licence files next to it) and the AP1302 firmware of the
 KV260's camera ISP (`vendor/amd/kv260/firmware`, ON Semiconductor, `LICENSE.txt` next to it: only for use with ON
-Semiconductor's products, not open source). The zcu104_vcu and kv260_plc XSAs contain
+Semiconductor's products, not open source) and the firmware of the Wi-Fi adapters (`vendor/amd/common/firmware/rtw88`, Realtek,
+`LICENCE.rtlwifi_firmware.txt` next to it: binary form only). The zcu104_vcu and kv260_plc XSAs contain
 AMD IP (VCU, Zynq UltraScale+ PS configuration). AMD's TRD (`zcu104_trd`) is not part of this repository: it stays
 under AMD's licence, and its HDMI subsystems under AMD's evaluation licence. The kernel drivers for its IP
 (`kernel/files`, from AMD's linux-xlnx and hdmi-modules) keep their GPL-2.0 notices.

@@ -1,0 +1,18 @@
+// Copyright (C) 2026 Dmitriy Ivashin
+// SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial
+
+runtime_resource_overlay {
+    name: "AmdWifiOverlay",
+    manifest: "wifi/AndroidManifest.xml",
+    resource_dirs: ["wifi/res"],
+    vendor: true,
+    sdk_version: "current",
+}
+
+runtime_resource_overlay {
+    name: "AmdTetheringOverlay",
+    manifest: "tethering/AndroidManifest.xml",
+    resource_dirs: ["tethering/res"],
+    vendor: true,
+    sdk_version: "current",
+}

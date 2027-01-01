@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright (C) 2026 Dmitriy Ivashin
+     SPDX-License-Identifier: CERN-OHL-S-2.0 OR LicenseRef-Commercial -->
+<resources>
+    <!-- 802.11ac adapter, 2.4 and 5 GHz -->
+    <bool name="config_wifi5ghzSupport">true</bool>
+    <bool name="config_wifi_softap_ieee80211ac_supported">true</bool>
+    <bool name="config_wifi_softap_sae_supported">true</bool>
+    <!-- hotspot channels in 5 GHz: the ones with their partner channel above. hostapd's AIDL code asks only for HT40+: on 40, 48, 153 and
+         161 the hotspot had 20 instead of 80 MHz (half the speed), on 165 it did not start -->
+    <string name="config_wifiSoftap5gChannelList" translatable="false">36,44,149,157</string>
+    <!-- 2.4 GHz: channels that do not overlap (on channel 10 between networks on 6 and 11: 2-10 Mbit/s instead of 55) -->
+    <string name="config_wifiSoftap2gChannelList" translatable="false">1,6,11</string>
+    <!-- the driver takes a new address while the interface is down -->
+    <bool name="config_wifi_connected_mac_randomization_supported">true</bool>
+    <bool name="config_wifi_ap_mac_randomization_supported">true</bool>
+    <!-- searching for saved networks while the screen is off: by Android, the driver has no scheduled scan -->
+    <bool name="config_wifiSwPnoEnabled">true</bool>
+</resources>

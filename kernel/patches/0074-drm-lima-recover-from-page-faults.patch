@@ -1,0 +1,273 @@
+Subject: [PATCH] drm/lima: recover from MMU page faults
+
+The GPU never came back from an MMU page fault: the bus of a PP does not stop
+while an access waits in the MMU, and lima_pp_hard_reset() gives up without a
+stopped bus ("pp0 bus stop timeout"). Every later task timed out after 10 s,
+the screen stood still, and after a minute Android's watchdog restarted
+system_server, again and again. Seen twice, 0.2 s after an app had crashed
+while it was drawing. Let the waiting access finish on a dummy page before the
+reset, in the order of ARM's own driver (mali_group_recovery_reset).
+Tested with PP tasks on an unmapped address: the next task runs after 33 ms.
+
+Also release PP before GP when a context goes away: the waiting tasks of a
+killed process are dropped and their fences signaled, so a PP task could start
+without the polygon lists of its GP task. A possible cause of such faults, not
+reproduced.
+
+diff -urN a/drivers/gpu/drm/lima/lima_ctx.c b/drivers/gpu/drm/lima/lima_ctx.c
+--- a/drivers/gpu/drm/lima/lima_ctx.c	2026-12-31 19:46:07.147487210 -0500
++++ b/drivers/gpu/drm/lima/lima_ctx.c	2026-12-31 19:46:07.188487005 -0500
+@@ -45,7 +45,13 @@
+ 	struct lima_ctx *ctx = container_of(ref, struct lima_ctx, refcnt);
+ 	int i;
+ 
+-	for (i = 0; i < lima_pipe_num; i++)
++	/*
++	 * PP before GP: when the process was killed, the waiting tasks of a pipe
++	 * are dropped and their fences signaled. With GP first, a PP task that
++	 * waits for its GP task would still be started, without the polygon
++	 * lists the GP task had to write, and end in an MMU page fault.
++	 */
++	for (i = lima_pipe_num - 1; i >= 0; i--)
+ 		lima_sched_context_fini(ctx->dev->pipe + i, ctx->context + i);
+ 	kfree(ctx);
+ }
+diff -urN a/drivers/gpu/drm/lima/lima_device.c b/drivers/gpu/drm/lima/lima_device.c
+--- a/drivers/gpu/drm/lima/lima_device.c	2026-12-31 19:46:07.148487205 -0500
++++ b/drivers/gpu/drm/lima/lima_device.c	2026-12-31 19:46:28.842379246 -0500
+@@ -386,6 +386,10 @@
+ 		goto err_out1;
+ 	}
+ 
++	err = lima_vm_fault_flush_init(ldev);
++	if (err)
++		goto err_out2;
++
+ 	ldev->va_start = 0;
+ 	if (ldev->id == lima_gpu_mali450) {
+ 		ldev->va_end = LIMA_VA_RESERVE_START;
+@@ -394,7 +398,7 @@
+ 			&ldev->dlbu_dma, GFP_KERNEL | __GFP_NOWARN);
+ 		if (!ldev->dlbu_cpu) {
+ 			err = -ENOMEM;
+-			goto err_out2;
++			goto err_out3;
+ 		}
+ 	} else
+ 		ldev->va_end = LIMA_VA_RESERVE_END;
+@@ -403,22 +407,22 @@
+ 	if (IS_ERR(ldev->iomem)) {
+ 		dev_err(ldev->dev, "fail to ioremap iomem\n");
+ 		err = PTR_ERR(ldev->iomem);
+-		goto err_out3;
++		goto err_out4;
+ 	}
+ 
+ 	for (i = 0; i < lima_ip_num; i++) {
+ 		err = lima_init_ip(ldev, i);
+ 		if (err)
+-			goto err_out4;
++			goto err_out5;
+ 	}
+ 
+ 	err = lima_init_gp_pipe(ldev);
+ 	if (err)
+-		goto err_out4;
++		goto err_out5;
+ 
+ 	err = lima_init_pp_pipe(ldev);
+ 	if (err)
+-		goto err_out5;
++		goto err_out6;
+ 
+ 	ldev->dump.magic = LIMA_DUMP_MAGIC;
+ 	ldev->dump.version_major = LIMA_DUMP_MAJOR;
+@@ -431,15 +435,17 @@
+ 
+ 	return 0;
+ 
+-err_out5:
++err_out6:
+ 	lima_fini_gp_pipe(ldev);
+-err_out4:
++err_out5:
+ 	while (--i >= 0)
+ 		lima_fini_ip(ldev, i);
+-err_out3:
++err_out4:
+ 	if (ldev->dlbu_cpu)
+ 		dma_free_wc(ldev->dev, LIMA_PAGE_SIZE,
+ 			    ldev->dlbu_cpu, ldev->dlbu_dma);
++err_out3:
++	lima_vm_fault_flush_fini(ldev);
+ err_out2:
+ 	lima_vm_put(ldev->empty_vm);
+ err_out1:
+@@ -470,6 +476,7 @@
+ 		dma_free_wc(ldev->dev, LIMA_PAGE_SIZE,
+ 			    ldev->dlbu_cpu, ldev->dlbu_dma);
+ 
++	lima_vm_fault_flush_fini(ldev);
+ 	lima_vm_put(ldev->empty_vm);
+ 
+ 	lima_regulator_fini(ldev);
+diff -urN a/drivers/gpu/drm/lima/lima_device.h b/drivers/gpu/drm/lima/lima_device.h
+--- a/drivers/gpu/drm/lima/lima_device.h	2026-12-31 19:46:07.148487205 -0500
++++ b/drivers/gpu/drm/lima/lima_device.h	2026-12-31 19:46:07.188487005 -0500
+@@ -95,6 +95,10 @@
+ 	struct lima_sched_pipe pipe[lima_pipe_num];
+ 
+ 	struct lima_vm *empty_vm;
++
++	/* page directory with every address on one dummy page, see lima_mmu_page_fault_flush() */
++	u32 *fault_flush_cpu;
++	dma_addr_t fault_flush_dma;
+ 	uint64_t va_start;
+ 	uint64_t va_end;
+ 
+diff -urN a/drivers/gpu/drm/lima/lima_gp.c b/drivers/gpu/drm/lima/lima_gp.c
+--- a/drivers/gpu/drm/lima/lima_gp.c	2026-12-31 19:46:07.148487205 -0500
++++ b/drivers/gpu/drm/lima/lima_gp.c	2026-12-31 19:46:07.190486995 -0500
+@@ -9,6 +9,7 @@
+ #include <drm/lima_drm.h>
+ 
+ #include "lima_device.h"
++#include "lima_mmu.h"
+ #include "lima_gp.h"
+ #include "lima_regs.h"
+ #include "lima_gem.h"
+@@ -225,6 +226,9 @@
+ 		lima_ip_name(ip), gp_read(LIMA_GP_INT_STAT),
+ 		gp_read(LIMA_GP_STATUS));
+ 
++	gp_write(LIMA_GP_CMD, LIMA_GP_CMD_STOP_BUS);
++	lima_mmu_page_fault_flush(pipe->mmu[0]);
++
+ 	lima_gp_hard_reset(ip);
+ }
+ 
+diff -urN a/drivers/gpu/drm/lima/lima_mmu.c b/drivers/gpu/drm/lima/lima_mmu.c
+--- a/drivers/gpu/drm/lima/lima_mmu.c	2026-12-31 19:46:07.149487200 -0500
++++ b/drivers/gpu/drm/lima/lima_mmu.c	2026-12-31 19:46:07.189487000 -0500
+@@ -150,13 +150,33 @@
+ 			      !(v & LIMA_MMU_STATUS_STALL_ACTIVE));
+ }
+ 
++/*
++ * GP/PP cannot stop its bus while an access waits in the MMU for the end of a
++ * page fault, and without a stopped bus there is no reset: the core then stayed
++ * busy for ever and every later task timed out. Let the access finish on a dummy
++ * page. lima_mmu_page_fault_resume() resets the MMU afterwards.
++ */
++void lima_mmu_page_fault_flush(struct lima_ip *ip)
++{
++	struct lima_device *dev = ip->dev;
++
++	if (!(mmu_read(LIMA_MMU_STATUS) & LIMA_MMU_STATUS_PAGE_FAULT_ACTIVE))
++		return;
++
++	mmu_write(LIMA_MMU_INT_MASK, 0);
++	mmu_write(LIMA_MMU_DTE_ADDR, dev->fault_flush_dma);
++	mmu_write(LIMA_MMU_COMMAND, LIMA_MMU_COMMAND_ZAP_CACHE);
++	mmu_write(LIMA_MMU_COMMAND, LIMA_MMU_COMMAND_PAGE_FAULT_DONE);
++}
++
+ void lima_mmu_page_fault_resume(struct lima_ip *ip)
+ {
+ 	struct lima_device *dev = ip->dev;
+ 	u32 status = mmu_read(LIMA_MMU_STATUS);
+ 	u32 v;
+ 
+-	if (status & LIMA_MMU_STATUS_PAGE_FAULT_ACTIVE) {
++	if (status & LIMA_MMU_STATUS_PAGE_FAULT_ACTIVE ||
++	    mmu_read(LIMA_MMU_DTE_ADDR) == (u32)dev->fault_flush_dma) {
+ 		dev_info(dev->dev, "%s resume\n", lima_ip_name(ip));
+ 
+ 		mmu_write(LIMA_MMU_INT_MASK, 0);
+diff -urN a/drivers/gpu/drm/lima/lima_mmu.h b/drivers/gpu/drm/lima/lima_mmu.h
+--- a/drivers/gpu/drm/lima/lima_mmu.h	2026-12-31 19:46:07.149487200 -0500
++++ b/drivers/gpu/drm/lima/lima_mmu.h	2026-12-31 19:46:07.189487000 -0500
+@@ -14,6 +14,7 @@
+ 
+ void lima_mmu_flush_tlb(struct lima_ip *ip);
+ void lima_mmu_switch_vm(struct lima_ip *ip, struct lima_vm *vm);
++void lima_mmu_page_fault_flush(struct lima_ip *ip);
+ void lima_mmu_page_fault_resume(struct lima_ip *ip);
+ 
+ #endif
+diff -urN a/drivers/gpu/drm/lima/lima_pp.c b/drivers/gpu/drm/lima/lima_pp.c
+--- a/drivers/gpu/drm/lima/lima_pp.c	2026-12-31 19:46:07.149487200 -0500
++++ b/drivers/gpu/drm/lima/lima_pp.c	2026-12-31 19:46:07.190486995 -0500
+@@ -9,6 +9,7 @@
+ #include <drm/lima_drm.h>
+ 
+ #include "lima_device.h"
++#include "lima_mmu.h"
+ #include "lima_pp.h"
+ #include "lima_dlbu.h"
+ #include "lima_bcast.h"
+@@ -426,6 +427,15 @@
+ 
+ 	for (i = 0; i < pipe->num_processor; i++) {
+ 		struct lima_ip *ip = pipe->processor[i];
++
++		pp_write(LIMA_PP_CTRL, LIMA_PP_CTRL_STOP_BUS);
++	}
++
++	for (i = 0; i < pipe->num_mmu; i++)
++		lima_mmu_page_fault_flush(pipe->mmu[i]);
++
++	for (i = 0; i < pipe->num_processor; i++) {
++		struct lima_ip *ip = pipe->processor[i];
+ 
+ 		dev_err(ip->dev->dev, "%s task error %d int_state=%x status=%x\n",
+ 			lima_ip_name(ip), i, pp_read(LIMA_PP_INT_STATUS),
+diff -urN a/drivers/gpu/drm/lima/lima_vm.c b/drivers/gpu/drm/lima/lima_vm.c
+--- a/drivers/gpu/drm/lima/lima_vm.c	2026-12-31 19:46:07.150487195 -0500
++++ b/drivers/gpu/drm/lima/lima_vm.c	2026-12-31 19:46:07.189487000 -0500
+@@ -197,6 +197,33 @@
+ 	return ret;
+ }
+ 
++/* three pages: directory, page table, data; all entries of a level are the same */
++int lima_vm_fault_flush_init(struct lima_device *dev)
++{
++	int i;
++
++	dev->fault_flush_cpu = dma_alloc_wc(dev->dev, 3 * LIMA_PAGE_SIZE,
++					    &dev->fault_flush_dma,
++					    GFP_KERNEL | __GFP_NOWARN | __GFP_ZERO);
++	if (!dev->fault_flush_cpu)
++		return -ENOMEM;
++
++	for (i = 0; i < LIMA_PAGE_ENT_NUM; i++) {
++		dev->fault_flush_cpu[i] =
++			(dev->fault_flush_dma + LIMA_PAGE_SIZE) | LIMA_VM_FLAG_PRESENT;
++		dev->fault_flush_cpu[LIMA_PAGE_ENT_NUM + i] =
++			(dev->fault_flush_dma + 2 * LIMA_PAGE_SIZE) | LIMA_VM_FLAGS_CACHE;
++	}
++
++	return 0;
++}
++
++void lima_vm_fault_flush_fini(struct lima_device *dev)
++{
++	dma_free_wc(dev->dev, 3 * LIMA_PAGE_SIZE, dev->fault_flush_cpu,
++		    dev->fault_flush_dma);
++}
++
+ struct lima_vm *lima_vm_create(struct lima_device *dev)
+ {
+ 	struct lima_vm *vm;
+diff -urN a/drivers/gpu/drm/lima/lima_vm.h b/drivers/gpu/drm/lima/lima_vm.h
+--- a/drivers/gpu/drm/lima/lima_vm.h	2026-12-31 19:46:07.150487195 -0500
++++ b/drivers/gpu/drm/lima/lima_vm.h	2026-12-31 19:46:07.189487000 -0500
+@@ -44,6 +44,8 @@
+ u32 lima_vm_get_va(struct lima_vm *vm, struct lima_bo *bo);
+ 
+ struct lima_vm *lima_vm_create(struct lima_device *dev);
++int lima_vm_fault_flush_init(struct lima_device *dev);
++void lima_vm_fault_flush_fini(struct lima_device *dev);
+ void lima_vm_release(struct kref *kref);
+ 
+ static inline struct lima_vm *lima_vm_get(struct lima_vm *vm)

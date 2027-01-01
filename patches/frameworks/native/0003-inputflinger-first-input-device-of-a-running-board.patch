@@ -1,0 +1,20 @@
+Subject: [PATCH] inputflinger: the first input device plugged into a running board
+
+On a board started without any input device there is no /dev/input; EventHub waits for the directory and then watches it. The
+first device is usually in it before the watch is, so there is no event for it: the first mouse or keyboard was ignored until
+it was plugged in again. Look through the directory once after adding the watch; openDeviceLocked() skips devices it has.
+
+---
+diff --git a/services/inputflinger/reader/EventHub.cpp b/services/inputflinger/reader/EventHub.cpp
+index d4673ba..aa0459e 100644
+--- a/services/inputflinger/reader/EventHub.cpp
++++ b/services/inputflinger/reader/EventHub.cpp
+@@ -3266,6 +3266,8 @@ void EventHub::handleNotifyEventLocked(const inotify_event& event) {
+             }
+         } else if (strcmp(event.name, "input") == 0 && event.mask & IN_CREATE) {
+             addDeviceInputInotify();
++            // The first device can be in the new directory before the watch is: no event for it.
++            scanDirLocked(DEVICE_INPUT_PATH);
+         }
+     } else {
+         LOG_ALWAYS_FATAL("Unexpected inotify event, wd = %i", event.wd);

@@ -1,0 +1,18 @@
+Subject: [PATCH] Wifi: software PNO follows the overlay alone
+
+Searching for saved networks while the screen is off needs two switches: the
+overlay config_wifiSwPnoEnabled and the server-side flag
+software_pno_enabled, which is off by default and which nobody sets here.
+Take on as its default, so the overlay of the device decides.
+---
+--- a/service/java/com/android/server/wifi/DeviceConfigFacade.java
++++ b/service/java/com/android/server/wifi/DeviceConfigFacade.java
+@@ -422,7 +422,7 @@
+         mAdjustPollRssiIntervalEnabled =
+                 DeviceConfig.getBoolean(NAMESPACE, "adjust_poll_rssi_interval_enabled", false);
+         mSoftwarePnoEnabled = DeviceConfig.getBoolean(NAMESPACE,
+-                "software_pno_enabled", false);
++                "software_pno_enabled", true);
+         mIncludePasspointSsidsInPnoScans = DeviceConfig.getBoolean(NAMESPACE,
+                 "include_passpoint_ssids_in_pno_scans", true);
+         mHandleRssiOrganicKernelFailuresEnabled = DeviceConfig.getBoolean(NAMESPACE,

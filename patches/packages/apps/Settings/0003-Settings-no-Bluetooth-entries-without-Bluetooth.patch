@@ -1,0 +1,94 @@
+Subject: [PATCH] Settings: no Bluetooth entries without Bluetooth
+
+On a device without Bluetooth "Connected devices" still had "Saved devices,
+See all: Bluetooth will turn on", and its connection preferences a Bluetooth
+page with a switch that cannot be used. Show both, and the word Bluetooth in
+the summaries, only with android.hardware.bluetooth.
+---
+--- a/res/xml/connected_devices_advanced.xml
++++ b/res/xml/connected_devices_advanced.xml
+@@ -24,7 +24,8 @@
+         android:icon="@*android:drawable/ic_settings_bluetooth"
+         android:key="bluetooth_switchbar_screen"
+         android:order="-11"
+-        android:title="@string/bluetooth_settings_title" />
++        android:title="@string/bluetooth_settings_title"
++        settings:controller="com.android.settings.connecteddevice.BluetoothPagePreferenceController" />
+ 
+     <Preference
+         android:fragment="com.android.settings.connecteddevice.audiosharing.AudioSharingDashboardFragment"
+--- a/src/com/android/settings/connecteddevice/AdvancedConnectedDeviceController.java
++++ b/src/com/android/settings/connecteddevice/AdvancedConnectedDeviceController.java
+@@ -22,6 +22,7 @@
+ import android.companion.Flags;
+ import android.content.Context;
+ import android.content.Intent;
++import android.content.pm.PackageManager;
+ import android.provider.Settings;
+ 
+ import androidx.annotation.NonNull;
+@@ -82,6 +83,11 @@
+         final NfcPreferenceController nfcPreferenceController =
+                 new NfcPreferenceController(context, NfcPreferenceController.KEY_TOGGLE_NFC);
+ 
++        if (!nfcPreferenceController.isAvailable() && !context.getPackageManager()
++                .hasSystemFeature(PackageManager.FEATURE_BLUETOOTH)) {
++            return R.string.print_settings;
++        }
++
+         return getConnectedDevicesSummaryResourceId(nfcPreferenceController,
+                 isDrivingModeAvailable(context), isAndroidAutoSettingAvailable(context));
+     }
+--- /dev/null
++++ b/src/com/android/settings/connecteddevice/BluetoothPagePreferenceController.java
+@@ -0,0 +1,37 @@
++/*
++ * Copyright (C) 2026 Dmitriy Ivashin
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package com.android.settings.connecteddevice;
++
++import android.content.Context;
++import android.content.pm.PackageManager;
++
++import com.android.settings.core.BasePreferenceController;
++
++/** The Bluetooth page of the connection preferences, only on devices with Bluetooth. */
++public class BluetoothPagePreferenceController extends BasePreferenceController {
++
++    public BluetoothPagePreferenceController(Context context, String preferenceKey) {
++        super(context, preferenceKey);
++    }
++
++    @Override
++    public int getAvailabilityStatus() {
++        return mContext.getPackageManager().hasSystemFeature(PackageManager.FEATURE_BLUETOOTH)
++                ? AVAILABLE
++                : UNSUPPORTED_ON_DEVICE;
++    }
++}
+--- a/src/com/android/settings/connecteddevice/PreviouslyConnectedDevicePreferenceController.java
++++ b/src/com/android/settings/connecteddevice/PreviouslyConnectedDevicePreferenceController.java
+@@ -89,8 +89,8 @@
+ 
+     @Override
+     public int getAvailabilityStatus() {
+-        return (mContext.getPackageManager().hasSystemFeature(PackageManager.FEATURE_BLUETOOTH)
+-                || mSavedDockUpdater != null)
++        // The updater of saved docks is never null: "See all" was there without Bluetooth too
++        return mContext.getPackageManager().hasSystemFeature(PackageManager.FEATURE_BLUETOOTH)
+                 ? AVAILABLE
+                 : CONDITIONALLY_UNAVAILABLE;
+     }

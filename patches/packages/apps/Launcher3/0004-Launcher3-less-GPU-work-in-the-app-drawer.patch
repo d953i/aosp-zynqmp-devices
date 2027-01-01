@@ -1,0 +1,82 @@
+Subject: [PATCH] Launcher3: less GPU work per frame in the app drawer
+
+At 1920x1080 a frame of the moving app drawer took 13-21 ms of a Mali-400 MP2's time, more than the 16.7 ms there are:
+- The sheet was one round rect. The shader for round corners ran for each of its pixels (several clocks each) although only
+  the corners need it. The part between them is a plain rectangle now.
+- The home screen page fades out as one hardware layer of nearly the size of the screen, blended over everything in every frame.
+  It fades item by item now, as with the flag enableIndividualHwLayersOnSwipe.
+
+Median 15.4 -> 12.4 ms, longest 21.1 -> 14.4 ms. ZCU104, 1920x1080, opening the drawer: 44 -> 60 fps, closing it: 46 -> 60.
+---
+diff --git a/src/com/android/launcher3/allapps/ActivityAllAppsContainerView.java b/src/com/android/launcher3/allapps/ActivityAllAppsContainerView.java
+--- a/src/com/android/launcher3/allapps/ActivityAllAppsContainerView.java
++++ b/src/com/android/launcher3/allapps/ActivityAllAppsContainerView.java
+@@ -1670,7 +1670,28 @@
+             // top corners rounded and the visible bottom edge completely flat.
+             bottom += cornerRadius;
+         }
++        // The round rect shader runs for every pixel of the sheet, which takes most of a frame on small GPUs at
++        // 1920x1080: only the strips with the corners are drawn with it, the part between them as a plain rectangle.
++        // The parts meet at whole pixels, so that a translucent sheet shows no seam.
++        final float bodyTop = (float) Math.ceil(top + cornerRadius);
++        final float bodyBottom = (float) Math.floor(bottom - cornerRadius);
++        if (bodyBottom <= bodyTop) {
++            canvas.drawRoundRect(left, top, right, bottom, cornerRadius, cornerRadius, paint);
++            return;
++        }
++        int count = canvas.save();
++        canvas.clipRect((float) Math.floor(left), (float) Math.floor(top),
++                (float) Math.ceil(right), bodyTop);
+         canvas.drawRoundRect(left, top, right, bottom, cornerRadius, cornerRadius, paint);
++        canvas.restoreToCount(count);
++        canvas.drawRect(left, bodyTop, right, bodyBottom, paint);
++        if (!isBottomFlat) {
++            count = canvas.save();
++            canvas.clipRect((float) Math.floor(left), bodyBottom,
++                    (float) Math.ceil(right), (float) Math.ceil(bottom));
++            canvas.drawRoundRect(left, top, right, bottom, cornerRadius, cornerRadius, paint);
++            canvas.restoreToCount(count);
++        }
+     }
+ 
+     /**
+diff --git a/src/com/android/launcher3/CellLayout.java b/src/com/android/launcher3/CellLayout.java
+--- a/src/com/android/launcher3/CellLayout.java
++++ b/src/com/android/launcher3/CellLayout.java
+@@ -378,12 +378,8 @@
+                 ? "CellLayout#enableHardwareLayer:true"
+                 : "CellLayout#enableHardwareLayer:false");
+         try {
+-            if (Flags.enableIndividualHwLayersOnSwipe()) {
+-                mShortcutsAndWidgets.setWidgetLayersEnabled(hasLayer);
+-            } else {
+-                mShortcutsAndWidgets.setLayerType(
+-                        hasLayer ? LAYER_TYPE_HARDWARE : LAYER_TYPE_NONE, sPaint);
+-            }
++            // Always the way of the flag enableIndividualHwLayersOnSwipe (see ShortcutAndWidgetContainer)
++            mShortcutsAndWidgets.setWidgetLayersEnabled(hasLayer);
+         } finally {
+             Trace.endSection();
+         }
+diff --git a/src/com/android/launcher3/ShortcutAndWidgetContainer.java b/src/com/android/launcher3/ShortcutAndWidgetContainer.java
+--- a/src/com/android/launcher3/ShortcutAndWidgetContainer.java
++++ b/src/com/android/launcher3/ShortcutAndWidgetContainer.java
+@@ -283,14 +283,14 @@
+ 
+     @Override
+     public boolean hasOverlappingRendering() {
+-        return !Flags.enableIndividualHwLayersOnSwipe() && super.hasOverlappingRendering();
++        // Always the way of the flag enableIndividualHwLayersOnSwipe: a full page layer is blended over the whole
++        // screen in every frame, which is slow on small GPUs
++        return false;
+     }
+ 
+     @Override
+     protected boolean onSetAlpha(int alpha) {
+-        if (Flags.enableIndividualHwLayersOnSwipe()) {
+-            setWidgetLayer(WIDGET_LAYER_PARENT_ALPHA, alpha < 0xFF);
+-        }
++        setWidgetLayer(WIDGET_LAYER_PARENT_ALPHA, alpha < 0xFF);
+         return super.onSetAlpha(alpha);
+     }
+ 

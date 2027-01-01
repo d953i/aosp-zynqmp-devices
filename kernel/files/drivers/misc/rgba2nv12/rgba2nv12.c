@@ -10,6 +10,7 @@
  *
  */
 
+#include <linux/atomic.h>
 #include <linux/clk.h>
 #include <linux/completion.h>
 #include <linux/dma-buf.h>
@@ -23,6 +24,7 @@
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/rgba2nv12.h>
 #include <linux/scatterlist.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
@@ -55,6 +57,15 @@
 #define R2N_MAX_STRIDE		0xffff0		/* 20-bit stride registers, multiples of 16 */
 #define R2N_MAX_TIMEOUT_MS	2000U		/* a 4096x4096 frame takes ~20 ms */
 #define R2N_ABORT_US		200000		/* for the bursts on the bus to complete after an abort */
+
+/* open files: the encoder has the device open as long as a recording runs */
+static atomic_t r2n_users = ATOMIC_INIT(0);
+
+bool rgba2nv12_active(void)
+{
+	return atomic_read(&r2n_users) > 0;
+}
+EXPORT_SYMBOL_GPL(rgba2nv12_active);
 
 struct r2n_dev {
 	struct device *dev;
@@ -367,6 +378,7 @@ static int r2n_open(struct inode *inode, struct file *f)
 	x->r = r;
 	mutex_init(&x->lock);
 	f->private_data = x;
+	atomic_inc(&r2n_users);
 	return 0;
 }
 
@@ -379,6 +391,7 @@ static int r2n_release(struct inode *inode, struct file *f)
 		r2n_evict(&x->cache[i]);
 	mutex_destroy(&x->lock);
 	kfree(x);
+	atomic_dec(&r2n_users);
 	return 0;
 }
 

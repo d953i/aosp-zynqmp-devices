@@ -1,6 +1,6 @@
 #
-# AMD ZynqMP boards - product contents (dragonboard full.mk without Wi-Fi, Bluetooth and the Qualcomm
-# helpers: these boards have Ethernet, USB host, DisplayPort and no radios).
+# AMD ZynqMP boards - product contents (dragonboard full.mk without Bluetooth and the Qualcomm
+# helpers: these boards have Ethernet, USB host, DisplayPort and no radios; Wi-Fi with a USB adapter since 2026-12-31).
 #
 
 $(call inherit-product, $(SRC_TARGET_DIR)/product/updatable_apex.mk)
@@ -33,6 +33,9 @@ PRODUCT_PACKAGES += Launcher3QuickStep
 
 # OTA client (a17_8_ota.sh, ota/ota_server.py)
 $(call inherit-product, device/amd/common/shared/apps/updater/device.mk)
+
+# Wi-Fi with a USB adapter (2026-12-31)
+$(call inherit-product, device/amd/common/shared/wifi/device.mk)
 
 # Audio: AIDL default HAL (stub primary, USB, remote submix, Bluetooth module), as dragonboard. The Bluetooth module
 # stays in audio_policy_configuration.xml even without BT hardware: the HAL's VINTF always declares IModule/bluetooth
@@ -85,7 +88,10 @@ PRODUCT_COPY_FILES += \
     device/amd/common/seccomp_policy/mediaswcodec.policy:$(TARGET_COPY_OUT_VENDOR)/etc/seccomp_policy/mediaswcodec.policy
 
 PRODUCT_COPY_FILES += \
-    device/amd/common/etc/permissions/android.software.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.software.xml
+    device/amd/common/etc/permissions/android.software.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.software.xml \
+    frameworks/native/data/etc/android.software.credentials.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.software.credentials.xml
+
+# credentials: Settings > Passwords & accounts of this version expects the credential manager and closed without it
 
 # External (USB/UVC) camera: AIDL provider (as NXP imx8mp). The HIDL @2.4 one needs hwservicemanager, which is not
 # installed for shipping API 36 ("start hwservicemanager ... not found", board 2026-12-09). VINTF in manifest.xml.

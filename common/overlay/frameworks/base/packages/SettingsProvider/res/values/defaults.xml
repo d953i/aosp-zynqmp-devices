@@ -3,6 +3,9 @@
     <integer name="def_screen_off_timeout">-1</integer>
     <bool name="def_lockscreen_disabled">true</bool>
     <bool name="def_stay_on_while_plugged_in">true</bool>
+    <!-- Wi-Fi also connects while Ethernet is up (Ethernet stays the default network): Android asks for Wi-Fi only without
+         it otherwise, and a network picked in Settings did nothing (2026-12-31) -->
+    <bool name="def_enable_wifi_always_requested">true</bool>
     <!-- Window and activity transitions at half length (user 2026-12-12): the Mali-400 renders the full-screen
          frames of a transition slowly, so shorter transitions show fewer of them. Applied when the settings
          database is created (new /data); Settings > Developer options changes them. There is no default for the

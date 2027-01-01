@@ -1,0 +1,135 @@
+Subject: [PATCH] SystemUI: draw the default wallpaper in the size of the display
+
+The default image has one size for all displays (1280x720 here), and its surface had that size too. The display hardware then
+scaled it again in every frame. For the PL compositor a scaled layer costs 26624 bytes per line at 1920x1080 instead of 7680;
+with the launcher and the bars that was more than a line has time for, and all layers went to the GPU.
+Draw it once in the size it has on the display, and again when the display mode changes. Images of the user stay as they are:
+Android crops and scales them to the display when they are set.
+---
+diff --git a/packages/SystemUI/src/com/android/systemui/wallpapers/ImageWallpaper.java b/packages/SystemUI/src/com/android/systemui/wallpapers/ImageWallpaper.java
+--- a/packages/SystemUI/src/com/android/systemui/wallpapers/ImageWallpaper.java
++++ b/packages/SystemUI/src/com/android/systemui/wallpapers/ImageWallpaper.java
+@@ -26,6 +26,7 @@
+ import android.content.Context;
+ import android.graphics.Bitmap;
+ import android.graphics.Canvas;
++import android.graphics.Paint;
+ import android.graphics.RecordingCanvas;
+ import android.graphics.Rect;
+ import android.graphics.RectF;
+@@ -33,6 +34,7 @@
+ import android.hardware.display.DisplayManager.DisplayListener;
+ import android.os.HandlerThread;
+ import android.os.Looper;
++import android.os.ParcelFileDescriptor;
+ import android.os.Trace;
+ import android.service.wallpaper.WallpaperService;
+ import android.util.Log;
+@@ -48,6 +50,7 @@
+ import com.android.systemui.utils.windowmanager.WindowManagerProvider;
+ 
+ import java.io.FileDescriptor;
++import java.io.IOException;
+ import java.io.PrintWriter;
+ import java.util.List;
+ 
+@@ -121,6 +124,11 @@
+         static final int MIN_SURFACE_HEIGHT = 128;
+         private Bitmap mBitmap;
+         private boolean mWideColorGamut = false;
++        // Size of the default image, null with an image of the user
++        @Nullable
++        private Rect mDefaultImageSize;
++        private int mSurfaceWidth;
++        private int mSurfaceHeight;
+ 
+         /*
+          * Counter to unload the bitmap as soon as possible.
+@@ -192,9 +200,13 @@
+             mSurfaceHolder = surfaceHolder;
+             Rect dimensions = mWallpaperManager.peekBitmapDimensionsAsUser(getSourceFlag(), true,
+                     mUserTracker.getUserId());
+-            int width = Math.max(MIN_SURFACE_WIDTH, dimensions.width());
+-            int height = Math.max(MIN_SURFACE_HEIGHT, dimensions.height());
+-            mSurfaceHolder.setFixedSize(width, height);
++            mSurfaceWidth = Math.max(MIN_SURFACE_WIDTH, dimensions.width());
++            mSurfaceHeight = Math.max(MIN_SURFACE_HEIGHT, dimensions.height());
++            if (isDefaultImage() && !dimensions.isEmpty()) {
++                mDefaultImageSize = new Rect(dimensions);
++                fitDefaultImageToDisplay();
++            }
++            mSurfaceHolder.setFixedSize(mSurfaceWidth, mSurfaceHeight);
+ 
+             getDisplayContext().getSystemService(DisplayManager.class)
+                     .registerDisplayListener(this, null);
+@@ -202,6 +214,41 @@
+             Trace.endSection();
+         }
+ 
++        /**
++         * The image that comes with the build has one size for all displays (an image of the user is cropped and
++         * scaled to the display when it is set). It is drawn once in the size it has on the display: otherwise
++         * the display hardware scales it again in every frame, which takes several times the memory bandwidth of
++         * a layer that is not scaled.
++         */
++        private boolean isDefaultImage() {
++            try (ParcelFileDescriptor file = mWallpaperManager.getWallpaperFile(
++                    getSourceFlag(), mUserTracker.getUserId())) {
++                return file == null;
++            } catch (IOException | RuntimeException e) {
++                Log.w(TAG, "Unable to check the wallpaper file", e);
++                return false;
++            }
++        }
++
++        /** Sets the surface size to the default image scaled to cover the display; true if it changed. */
++        private boolean fitDefaultImageToDisplay() {
++            if (mDefaultImageSize == null) return false;
++            Rect window = mWindowManagerProvider.getWindowManager(getDisplayContext())
++                    .getCurrentWindowMetrics()
++                    .getBounds();
++            if (window.isEmpty()) return false;
++            double scale = Math.max((double) window.width() / mDefaultImageSize.width(),
++                    (double) window.height() / mDefaultImageSize.height());
++            int width = Math.max(MIN_SURFACE_WIDTH,
++                    (int) Math.round(mDefaultImageSize.width() * scale));
++            int height = Math.max(MIN_SURFACE_HEIGHT,
++                    (int) Math.round(mDefaultImageSize.height() * scale));
++            if (width == mSurfaceWidth && height == mSurfaceHeight) return false;
++            mSurfaceWidth = width;
++            mSurfaceHeight = height;
++            return true;
++        }
++
+         @Override
+         public void onDestroy() {
+             Context context = getDisplayContext();
+@@ -298,7 +345,7 @@
+             if (canvas != null) {
+                 Rect dest = mSurfaceHolder.getSurfaceFrame();
+                 try {
+-                    canvas.drawBitmap(bitmap, null, dest, null);
++                    canvas.drawBitmap(bitmap, null, dest, new Paint(Paint.FILTER_BITMAP_FLAG));
+                     mDrawn = true;
+                 } finally {
+                     surface.unlockCanvasAndPost(canvas);
+@@ -518,6 +565,19 @@
+                 // the new display dimensions will be used in the next color computation
+                 if (displayId == getDisplayContext().getDisplayId()) {
+                     getDisplaySizeAndUpdateColorExtractor();
++                    if (fitDefaultImageToDisplay()) {
++                        // before the redraw that the new size brings
++                        mLongExecutor.execute(() -> {
++                            synchronized (mLock) {
++                                mDrawn = false;
++                            }
++                        });
++                        synchronized (mSurfaceLock) {
++                            if (mSurfaceHolder != null) {
++                                mSurfaceHolder.setFixedSize(mSurfaceWidth, mSurfaceHeight);
++                            }
++                        }
++                    }
+                 }
+             } finally {
+                 Trace.endSection();

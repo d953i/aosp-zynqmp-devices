@@ -1,0 +1,20 @@
+Subject: [PATCH] Launcher3: taskbar icons do not cover the back button
+
+On a narrow display (1024 px at 160 dpi) the centered taskbar icons and two recent apps reached 26 px into the back button: only a
+start aligned taskbar was kept clear of the navigation buttons. Move the centered icons to the side by that much.
+---
+diff --git a/quickstep/src/com/android/launcher3/taskbar/TaskbarView.java b/quickstep/src/com/android/launcher3/taskbar/TaskbarView.java
+--- a/quickstep/src/com/android/launcher3/taskbar/TaskbarView.java
++++ b/quickstep/src/com/android/launcher3/taskbar/TaskbarView.java
+@@ -1785,6 +1785,11 @@
+                     iconEnd = centerAlignIconEnd + offset;
+                 }
+             }
++        } else if (layoutRtl
++                ? navSpaceNeeded > (iconEnd - spaceNeeded)
++                : iconEnd > (right - navSpaceNeeded)) {
++            // Centered icons that reach the navigation buttons (narrow display): next to the buttons instead of over them
++            iconEnd = layoutRtl ? navSpaceNeeded + spaceNeeded : right - navSpaceNeeded;
+         }
+ 
+         // Currently, we support only one device with display cutout and we only are concern about
